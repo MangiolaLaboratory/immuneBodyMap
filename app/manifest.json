@@ -432,7 +432,7 @@
         "Description": "Offers a core selection of interactivity-first 'shiny' modules for many \n    plot types meant to serve as flexible building blocks for applications and \n    as the base for more complex modules. These modules\n    allow for the rapid and convenient construction of 'shiny' apps with very few lines\n    of code and decouple plotting from the underlying data. These modules allow \n    for full plot aesthetic customization by the end user through UI inputs. Utility\n    functions for simple UI organization, automated UI tooltips, and additional\n    plot enhancements are also provided. Includes a multi-panel figure builder app\n    for arranging multiple modules together in a free-form layout.",
         "License": "MIT + file LICENSE",
         "Depends": "shiny, dittoViz, plotly, R (>= 4.5), shinyBS, plotthis (>=\n0.13.0)",
-        "Imports": "roclang, colourpicker, dplyr, DT, readxl, shinyjs, scales,\nshinyjqui, ggplot2, htmltools, jsonlite, methods, shinyWidgets\n(>= 0.7.0), htmlwidgets, zip",
+        "Imports": "roclang, colourpicker, dplyr, DT, readxl, shinyjs, scales,\nshinyjqui, ggplot2, htmltools, jsonlite, methods, shinyWidgets\n(>= 0.7.0), htmlwidgets, zip, purrr",
         "Encoding": "UTF-8",
         "LazyData": "true",
         "Roxygen": "list(markdown = TRUE)",
