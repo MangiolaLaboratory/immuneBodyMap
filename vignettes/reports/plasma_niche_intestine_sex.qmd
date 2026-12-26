@@ -1,0 +1,905 @@
+---
+title: "Plasma niche of the large intestine — pathway differences between the sexes"
+date: today
+date-format: "DD MMM YYYY"
+title-block-banner: true
+author:
+  - name: Stefano Mangiola
+    affiliation:
+      - id: sgc
+        name: SAiGENCI, The University of Adelaide
+format:
+  html:
+    theme: minty
+    toc: true
+    toc-location: left
+    toc-title: "Menu"
+    code-fold: true
+    code-line-numbers: true
+    embed-resources: true
+execute:
+  warning: false
+  message: false
+knitr:
+  opts_chunk:
+    dpi: 300
+params:
+  # "published" reproduces the published figure; "recomputed" uses this session.
+  enrichment: "published"
+  workers: 3
+abstract: |
+  Reproduces the large-intestine plasma niche figure. Plasma cells and epithelial
+  cells of male and female donors aged 40 to 80 years are compared, using pseudobulk
+  differential expression, gene-set enrichment, UCell pathway scores and cell-cell
+  communication.
+---
+
+# Inputs
+
+Six files, downloaded to `data/zenodo_release/plasma_niche/` or to the folder
+named by `PLASMA_NICHE_DATA`. Sizes and columns are in
+[`manifests/plasma_niche_inputs.csv`](../manifests/plasma_niche_inputs.csv).
+
+| File | Used for |
+|---|---|
+| `intestine_plasma_pseudobulk.rds` | Differential expression, enrichment and box plots, plasma cells |
+| `intestine_epithelial_pseudobulk.rds` | The same, epithelium |
+| `intestine_plasma_cells.rds` | Plasma cell UMAPs: coordinates and UCell scores |
+| `intestine_epithelial_cells.rds` | Epithelial UMAPs, the same |
+| `intestine_communication_samples.csv.gz`, `intestine_communication_axes.csv.gz` | Communication panel |
+
+Gene sets come from the `msigdbr` package. The cell scores are read; the code that made
+them from counts is in [From cell counts to the maps](#from-cell-counts-to-the-maps).
+Everything else is computed here.
+
+```{r}
+#| label: setup
+
+library(dplyr)
+library(tidyr)
+library(purrr)
+library(ggplot2)
+library(patchwork)
+
+source("../R/paths.R")
+source("../R/plasma_niche_analysis.R")
+source("../R/plasma_niche_plots.R")
+
+Sys.setenv(OMP_NUM_THREADS = "1", OPENBLAS_NUM_THREADS = "1")
+```
+
+# Profiles and cells
+
+Each profile is the summed counts of one subtype in one sample, with at least 10
+cells, from donors aged 40 to 80 years. The plasma proportion is the counted fraction
+of plasma cells in the sample. Low-complexity plasma clusters are excluded.
+
+```{r}
+#| label: load
+
+plasma <- read_profiles("intestine_plasma_pseudobulk.rds")
+epithelial <- read_profiles("intestine_epithelial_pseudobulk.rds")
+list(plasma = plasma, epithelial = epithelial) |>
+  map_dfr(\(pb) as.data.frame(SummarizedExperiment::colData(pb)), .id = "compartment") |>
+  summarise(
+    profiles = n(), female = sum(sex == "female"), male = sum(sex == "male"),
+    datasets = n_distinct(dataset_id), cells = sum(n_cells),
+    .by = c(compartment, subtype)
+  ) |>
+  knitr::kable()
+```
+
+```{r}
+#| label: cells
+
+# Cells drawn on the maps, with one score column per pathway.
+plasma_cells <- read_cells("intestine_plasma_cells.rds", plasma)
+epithelial_cells <- read_cells("intestine_epithelial_cells.rds", epithelial)
+
+subtype_colors <- function(cells, palette) {
+  subtypes <- sort(unique(cells$subtype))
+  set_names(RColorBrewer::brewer.pal(length(subtypes), palette), subtypes)
+}
+plasma_colors <- subtype_colors(plasma_cells, "Set2")
+epithelial_colors <- subtype_colors(epithelial_cells, "Set1")
+```
+
+# Differential expression
+
+For each subtype, edgeR (robust likelihood-ratio test, TMMwsp scaling) fits
+
+$$
+\text{expression} \sim \operatorname{asin}\sqrt{\text{plasma proportion}} +
+\text{sex} + \log(\text{cells}) + \text{dataset} \times \text{assay}
+$$
+
+Positive effects are higher in males. In the epithelium the plasma coefficient is also
+tested. Genes need 10 counts per million in 70% of the smaller sex. Plasma clusters
+(minimum 10 profiles) use tagwise dispersion; epithelial subtypes (minimum 20) use a
+common dispersion.
+
+```{r}
+#| label: differential-expression
+
+plasma_models <- fit_subtypes(
+  plasma, term = "sex", contrasts = "sexmale", min_profiles = 10, dispersion = "tagwise"
+)
+epithelial_models <- fit_subtypes(
+  epithelial, term = "sex", contrasts = c("sexmale", plasma_term),
+  min_profiles = 20, dispersion = "common"
+)
+
+list(plasma = plasma_models, epithelial = epithelial_models) |>
+  map_dfr(
+    \(models) map_dfr(models, \(m) m$tables$sexmale, .id = "subtype"), .id = "compartment"
+  ) |>
+  summarise(
+    genes = n(), higher_in_males = sum(FDR < 0.05 & logFC > 0),
+    higher_in_females = sum(FDR < 0.05 & logFC < 0),
+    .by = c(compartment, subtype)
+  ) |>
+  knitr::kable(caption = "Genes that differ between the sexes, FDR < 0.05.")
+```
+
+# Gene-set enrichment
+
+Genes are ranked by the signed z score of a coefficient. The false discovery rate is
+computed within a subtype and a collection.
+
+Enrichment p-values are Monte Carlo estimates, and the published run was not seeded.
+Pathways close to 0.05 can therefore change side between runs. The figure uses the
+published values (`enrichment: "published"`), stored in
+`data/intermediate/plasma_niche/published_enrichment.csv.gz`; the table compares them
+with the seeded enrichment computed here.
+
+```{r}
+#| label: enrichment
+
+plasma_gsea <- run_gsea(plasma_models, "sexmale", read_gene_sets(), params$workers)
+epithelial_gsea <- run_gsea(
+  epithelial_models, "sexmale", read_gene_sets("Hallmark"), params$workers
+)
+epithelial_plasma_gsea <- run_gsea(
+  epithelial_models, plasma_term, read_gene_sets("Hallmark"), params$workers
+)
+plasma_calls <- enrichment_calls(plasma_gsea, "intestine_plasma_sex", params$enrichment)
+epithelial_calls <- enrichment_calls(
+  epithelial_gsea, "intestine_epithelial_sex", params$enrichment
+)
+epithelial_plasma_calls <- enrichment_calls(
+  epithelial_plasma_gsea, "intestine_epithelial_plasma", params$enrichment
+)
+
+bind_rows(
+  plasma_sex = compare_enrichment(plasma_calls, plasma_gsea),
+  epithelial_sex = compare_enrichment(epithelial_calls, epithelial_gsea),
+  epithelial_plasma = compare_enrichment(epithelial_plasma_calls, epithelial_plasma_gsea),
+  .id = "coefficient"
+) |>
+  knitr::kable(digits = 4)
+```
+
+Plasma cells show every pathway that differs between the sexes. The epithelium shows
+those that also go in the same direction with the sex and with the plasma proportion.
+
+```{r}
+#| label: significant-pathways
+
+plasma_pathways <- plasma_calls |>
+  filter(p.adjust < 0.05) |>
+  arrange(database, subtype, desc(NES))
+epithelial_pathways <- epithelial_calls |>
+  filter(p.adjust < 0.05) |>
+  inner_join(
+    epithelial_plasma_calls,
+    by = c("database", "subtype", "pathway_id"), suffix = c("", "_plasma")
+  ) |>
+  filter(sign(NES) == sign(NES_plasma)) |>
+  arrange(p.adjust_plasma)
+
+bind_rows(plasma = plasma_pathways, epithelial = epithelial_pathways, .id = "compartment") |>
+  DT::datatable(filter = "top", rownames = FALSE) |>
+  DT::formatSignif(c("NES", "p.adjust", "NES_plasma", "p.adjust_plasma"), 3)
+```
+
+Short pathway names for the panels, and the function that draws the bars.
+
+```{r}
+#| label: pathway-bar-functions
+
+pathway_names <- c(
+  HALLMARK_OXIDATIVE_PHOSPHORYLATION = "OXPHOS",
+  HALLMARK_EPITHELIAL_MESENCHYMAL_TRANSITION = "EMT",
+  HALLMARK_INTERFERON_ALPHA_RESPONSE = "IFN-alpha",
+  HALLMARK_INTERFERON_GAMMA_RESPONSE = "IFN-gamma",
+  HALLMARK_TNFA_SIGNALING_VIA_NFKB = "TNF",
+  HALLMARK_MYC_TARGETS_V1 = "MYC V1",
+  HALLMARK_MYC_TARGETS_V2 = "MYC V2",
+  HALLMARK_IL2_STAT5_SIGNALING = "IL2/STAT5",
+  HALLMARK_IL6_JAK_STAT3_SIGNALING = "IL6/JAK/STAT3",
+  HALLMARK_FATTY_ACID_METABOLISM = "Fatty acid",
+  HALLMARK_REACTIVE_OXYGEN_SPECIES_PATHWAY = "ROS",
+  HALLMARK_KRAS_SIGNALING_DN = "KRAS DN",
+  HALLMARK_ESTROGEN_RESPONSE_EARLY = "Estrogen early",
+  HALLMARK_ESTROGEN_RESPONSE_LATE = "Estrogen late",
+  HALLMARK_G2M_CHECKPOINT = "G2/M",
+  HALLMARK_E2F_TARGETS = "E2F",
+  HALLMARK_P53_PATHWAY = "p53",
+  HALLMARK_DNA_REPAIR = "DNA repair",
+  HALLMARK_UV_RESPONSE_UP = "UV up",
+  HALLMARK_XENOBIOTIC_METABOLISM = "Xenobiotic",
+  HALLMARK_INFLAMMATORY_RESPONSE = "Inflammatory",
+  HALLMARK_HEME_METABOLISM = "Heme",
+  HALLMARK_APICAL_JUNCTION = "Apical jct",
+  HALLMARK_PI3K_AKT_MTOR_SIGNALING = "PI3K/AKT"
+)
+plasma_names <- replace(
+  pathway_names,
+  c("HALLMARK_MYC_TARGETS_V1", "HALLMARK_MYC_TARGETS_V2"), c("MYC targets", "MYC targets V2")
+) |>
+  c(
+    GOBP_RESPONSE_TO_TUMOR_NECROSIS_FACTOR = "Response to TNF",
+    GOBP_TUMOR_NECROSIS_FACTOR_MEDIATED_SIGNALING_PATHWAY = "TNF signalling",
+    GOBP_CANONICAL_NF_KAPPAB_SIGNAL_TRANSDUCTION = "NF-kB",
+    GOBP_INNATE_IMMUNE_RESPONSE_IN_MUCOSA = "Mucosal innate",
+    GOBP_ORGAN_OR_TISSUE_SPECIFIC_IMMUNE_RESPONSE = "Tissue immune",
+    GOBP_CYTOPLASMIC_TRANSLATION = "Cytoplasmic translation",
+    GOBP_NEGATIVE_REGULATION_OF_SYNCYTIUM_FORMATION_BY_PLASMA_MEMBRANE_FUSION =
+      "Syncytium (neg.)",
+    GOBP_PROTON_MOTIVE_FORCE_DRIVEN_ATP_SYNTHESIS = "ATP synthesis",
+    GOBP_POSITIVE_REGULATION_OF_PROTEASOMAL_PROTEIN_CATABOLIC_PROCESS = "Proteasome",
+    GOBP_POSITIVE_REGULATION_OF_PROTEOLYSIS_INVOLVED_IN_PROTEIN_CATABOLIC_PROCESS =
+      "Catabolic proteolysis",
+    GOBP_POSITIVE_REGULATION_OF_PROTEIN_CATABOLIC_PROCESS = "Protein catabolism",
+    GOBP_POSITIVE_REGULATION_OF_PROTEOLYSIS = "Proteolysis",
+    GSE2405_0H_VS_9H_A_PHAGOCYTOPHILUM_STIM_NEUTROPHIL_DN = "Neutrophil 9 h",
+    GSE2405_0H_VS_24H_A_PHAGOCYTOPHILUM_STIM_NEUTROPHIL_UP = "Neutrophil 24 h",
+    GSE9988_LOW_LPS_VS_VEHICLE_TREATED_MONOCYTE_UP = "LPS monocyte",
+    GSE2706_UNSTIM_VS_8H_R848_DC_DN = "R848 DC 8 h",
+    GSE2706_UNSTIM_VS_2H_R848_DC_DN = "R848 DC",
+    GSE2706_UNSTIM_VS_2H_LPS_AND_R848_DC_DN = "LPS+R848 DC",
+    GSE13411_PLASMA_CELL_VS_MEMORY_BCELL_UP = "Plasma vs memory",
+    GSE22886_NAIVE_BCELL_VS_BM_PLASMA_CELL_DN = "Naive vs marrow",
+    GSE22886_NAIVE_BCELL_VS_BLOOD_PLASMA_CELL_DN = "Naive vs blood",
+    NAKAYA_PBMC_FLUARIX_FLUVIRIN_AGE_18_50YO_7DY_DN = "Flu vaccine d7",
+    NAKAYA_PBMC_FLUARIX_FLUVIRIN_AGE_18_50YO_3DY_DN = "Flu vaccine d3"
+  )
+
+short_name <- function(id, names) {
+  words <- stringr::str_to_sentence(gsub("_", " ", gsub("^(HALLMARK|GOBP)_", "", id)))
+  coalesce(unname(names[id]), stringr::str_trunc(words, 18))
+}
+
+plot_pathway_bars <- function(calls, names, colors, text_size) {
+  calls |>
+    mutate(bar = factor(row_number(NES)), label = short_name(pathway_id, names)) |>
+    ggplot(aes(NES, bar, fill = subtype)) +
+    geom_vline(xintercept = 0, colour = "grey35", linewidth = 0.35) +
+    geom_col(width = 0.78) +
+    geom_text(
+      aes(
+        x = NES * 0.12, hjust = as.numeric(NES < 0),
+        label = case_when(p.adjust < 0.001 ~ "***", p.adjust < 0.01 ~ "**", TRUE ~ "*")
+      ),
+      size = 2.4, vjust = 0.72, fontface = "bold"
+    ) +
+    scale_y_discrete(labels = \(bars) {
+      short_name(calls$pathway_id, names)[match(as.integer(bars), row_number(calls$NES))]
+    }) +
+    scale_fill_manual(values = colors) +
+    coord_cartesian(clip = "off") +
+    labs(x = "NES", y = NULL) +
+    theme_minimal(base_size = 11) +
+    theme(
+      legend.position = "none",
+      panel.grid.major.y = element_blank(),
+      axis.text.x = element_text(size = 5),
+      axis.text.y = element_text(size = text_size),
+      axis.title.x = element_text(size = 5)
+    )
+}
+```
+
+# Pathway scores
+
+UCell scores of the genes tested in each set. Box plots and maps show the score with
+the other model terms removed: plasma proportion, cell number and dataset by assay for
+the sex split, and sex, cell number and dataset by assay for the plasma split.
+
+```{r}
+#| label: scores
+
+plasma_modules <- list(
+  TNF = "HALLMARK_TNFA_SIGNALING_VIA_NFKB",
+  `MYC targets` = c("HALLMARK_MYC_TARGETS_V1", "HALLMARK_MYC_TARGETS_V2"),
+  `Protein secretion` = "HALLMARK_PROTEIN_SECRETION"
+)
+epithelial_modules <- list(
+  OXPHOS = "HALLMARK_OXIDATIVE_PHOSPHORYLATION",
+  `IFN-alpha` = "HALLMARK_INTERFERON_ALPHA_RESPONSE",
+  Coagulation = "HALLMARK_COAGULATION",
+  `MYC targets V2` = "HALLMARK_MYC_TARGETS_V2"
+)
+# A panel shows every subtype in which the pathway differs between the sexes.
+plasma_shown <- filter(plasma_pathways, pathway_id %in% unlist(plasma_modules))
+epithelial_shown <- filter(epithelial_pathways, pathway_id %in% unlist(epithelial_modules))
+
+plasma_scores <- score_profiles(
+  plasma, adjust_profiles(plasma, "sex"), plasma_gsea, plasma_shown
+)
+epithelial_scores <- score_profiles(
+  epithelial, adjust_profiles(epithelial, "sex"), epithelial_gsea, epithelial_shown
+)
+```
+
+The functions below draw one pathway: pseudobulk scores as box plots, one point per
+profile, beside the cell scores on the UMAP. The colour scale of the maps runs from the
+2nd to the 98th percentile; subtypes in which the pathway does not differ are grey.
+
+```{r}
+#| label: module-functions
+
+sex_labels <- c(female = "F", male = "M")
+
+# The title names the sex with the higher score when all subtypes agree.
+module_label <- function(name, shown) {
+  if (n_distinct(sign(shown$NES)) > 1) return(name)
+  paste0(name, if (shown$NES[[1]] > 0) " (male)" else " (female)")
+}
+module_caption <- function(ids, shown, sep = " ") {
+  ids <- if (length(ids) > 1) sub("^HALLMARK_", "", ids) else ids
+  sprintf("%s%s(%s)", paste(ids, collapse = "\n"), sep, paste(unique(shown$subtype), collapse = "+"))
+}
+
+# Gene sets shown together are scored separately and each subtype keeps its own.
+plasma_module <- function(name) {
+  ids <- plasma_modules[[name]]
+  shown <- filter(plasma_shown, pathway_id %in% ids)
+  score <- rep(NA_real_, nrow(plasma_cells))
+  for (i in seq_len(nrow(shown))) {
+    here <- plasma_cells$subtype == shown$subtype[[i]]
+    score[here] <- plasma_cells[[shown$pathway_id[[i]]]][here]
+  }
+  score <- adjust_cell_scores(score, plasma_cells, unique(shown$subtype), "sex", "sex")
+  boxes <- plot_score_boxes(
+    filter(plasma_scores, pathway_id %in% ids), "sex", "score_group", plasma_colors, sex_labels
+  )
+  maps <- plot_score_maps(
+    plasma_cells, score, shown$subtype, plasma_cells$sex, gap = unit(1.8, "mm")
+  ) +
+    module_title(module_label(name, shown), module_caption(ids, shown, sep = "\n"))
+  (boxes | maps) + plot_layout(widths = c(0.32, 1))
+}
+
+# Top: sex. Bottom: plasma proportion, with the maps split at the median cell.
+split_median <- function(x) factor(ifelse(x <= median(x), "low", "high"), c("low", "high"))
+
+epithelial_module <- function(name) {
+  id <- epithelial_modules[[name]]
+  shown <- filter(epithelial_shown, pathway_id == id)
+  meta <- epithelial_cells
+  profile_scores <- filter(epithelial_scores, pathway_id == id)
+  maps <- map(c(sex = "sex", plasma = plasma_term), \(keep) {
+    score <- adjust_cell_scores(
+      epithelial_cells[[id]], meta, shown$subtype, "sex", keep
+    )
+    split <- if (keep == "sex") meta$sex else split_median(meta[[plasma_term]])
+    plot_score_maps(meta, score, shown$subtype, split, gap = unit(5, "mm"))
+  })
+  maps$sex <- maps$sex + module_title(module_label(name, shown), module_caption(id, shown))
+  wrap_plots(
+    plot_score_boxes(profile_scores, "sex", "score_group", epithelial_colors, sex_labels),
+    maps$sex,
+    plot_spacer(), plot_spacer(),
+    plot_score_boxes(profile_scores, "plasma_group", "score_plasma", epithelial_colors),
+    maps$plasma,
+    ncol = 2, widths = c(0.32, 1), heights = c(1, 0.16, 1)
+  )
+}
+
+# Enrichment behind a panel, one row per subtype and pathway shown. NES is positive
+# when the pathway is higher in males, or higher with more plasma cells.
+module_table <- function(shown, ids) {
+  filter(shown, pathway_id %in% ids) |>
+    arrange(pathway_id, subtype) |>
+    select(
+      subtype, pathway_id, NES, FDR = p.adjust,
+      any_of(c(`NES, plasma` = "NES_plasma", `FDR, plasma` = "p.adjust_plasma"))
+    ) |>
+    knitr::kable(digits = 4)
+}
+```
+
+# Communication with plasma cells
+
+An axis is a sender, a receiver and a signalling pathway; its strength in a sample is
+the CellChat pathway probability distributed with cellNexus. The log10 strength is
+modelled with sex, age, assay and ethnicity, and a random intercept for the dataset.
+These are all healthy large-intestine samples older than one year, not only the 40 to 80
+window. An axis needs 20 samples from three datasets and five samples of each sex. The
+false discovery rate is computed across all axes, with and without plasma cells.
+
+```{r}
+#| label: communication
+
+read_input <- \(file) readr::read_csv(path_plasma_niche(file), show_col_types = FALSE)
+lump <- \(x, other, reference) {
+  forcats::fct_relevel(forcats::fct_lump_min(x, min = 5, other_level = other), reference)
+}
+comm_samples <- read_input("intestine_communication_samples.csv.gz") |>
+  mutate(
+    sex = factor(sex, levels = c("female", "male")),
+    age_decades = (age_years - 50) / 10,
+    assay = lump(assay, "Other technologies", "10x Genomics 3"),
+    ethnicity = lump(sub("_imputed$", "", ethnicity), "Other/Unknown", "European")
+  )
+
+testable <- function(data) {
+  nrow(data) >= 20 && n_distinct(data$dataset_id) >= 3 && min(table(data$sex)) >= 5
+}
+fit_sex_axis <- function(data) {
+  varying <- keep(c("assay", "ethnicity"), \(v) n_distinct(data[[v]]) > 1)
+  formula <- reformulate(
+    c("sex", "age_decades", varying, "(1 | dataset_id)"), response = "log_strength"
+  )
+  fit <- tryCatch(
+    lmerTest::lmer(formula, droplevels(data)), error = \(e) NULL
+  )
+  if (is.null(fit)) return(tibble())
+  sex <- summary(fit)$coefficients["sexmale", ]
+  tibble(n_samples = nrow(data), estimate = sex[["Estimate"]], p_value = sex[["Pr(>|t|)"]])
+}
+comm_axes <- read_input("intestine_communication_axes.csv.gz") |>
+  fit_communication(comm_samples, testable, fit_sex_axis) |>
+  mutate(fdr = p.adjust(p_value, "BH"))
+
+comm_axes |>
+  filter(source == "plasma" | target == "plasma") |>
+  summarise(axes = n(), p_below_0.05 = sum(p_value < 0.05), fdr_below_0.05 = sum(fdr < 0.05)) |>
+  knitr::kable()
+```
+
+# Figure panels
+
+The panels follow the order of the figure, one at a time. Each is stored as an object,
+and the last section only places these objects on the page. Text and points are sized
+for print, so the panels are enlarged here. Subtype colours are the same throughout.
+
+## Row 1: plasma cells
+
+### Plasma cell clusters
+
+UMAP of the plasma cells, coloured by cluster. The coordinates are read from
+`intestine_plasma_cells.rds`.
+
+```{r}
+#| label: plasma-map
+#| fig-width: 3
+#| fig-height: 3.2
+#| out-width: 50%
+
+plasma_map <- plot_subtype_map(plasma_cells, plasma_colors, size = 0.15, alpha = 0.6) +
+  ggtitle("Plasma") + theme(plot.title = element_text(size = 8))
+plasma_map + legend_below(ncol = 3)
+```
+
+### Plasma pathways that differ between the sexes
+
+Each bar is one pathway in one cluster at FDR < 0.05; colours are those of the clusters.
+All Hallmark and GO pathways are shown, and the four immunologic signatures with the
+lowest FDR. NES is positive when the pathway is higher in males. Stars: * FDR < 0.05,
+** < 0.01, *** < 0.001.
+
+```{r}
+#| label: plasma-bars-panel
+#| fig-width: 2.2
+#| fig-height: 2.8
+#| out-width: 65%
+
+plasma_bars <- bind_rows(
+  filter(plasma_pathways, database != "Immune"),
+  filter(plasma_pathways, database == "Immune") |>
+    slice_min(p.adjust, n = 4, with_ties = FALSE)
+) |>
+  plot_pathway_bars(plasma_names, plasma_colors, text_size = 4)
+plasma_bars
+```
+
+### Enrichment in the plasma cluster with the most pathways
+
+Enrichment curves of the six pathways with the lowest FDR in the cluster with the most
+significant pathways. Genes are ordered from higher in males (left) to higher in females
+(right).
+
+```{r}
+#| label: plasma-curves-panel
+#| fig-width: 2.9
+#| fig-height: 2.6
+#| out-width: 75%
+
+curve_subtype <- names(which.max(table(plasma_pathways$subtype)))
+plasma_curves <- plasma_pathways |>
+  filter(subtype == curve_subtype) |>
+  slice_min(p.adjust, n = 6, with_ties = FALSE) |>
+  mutate(label = short_name(pathway_id, plasma_names))
+plasma_curves_panel <- plot_gsea_grid(
+  plasma_gsea, plasma_curves, sub("_", " ", curve_subtype)
+)
+plasma_curves_panel
+select(plasma_curves, label, pathway_id, NES, FDR = p.adjust) |>
+  knitr::kable(digits = 4)
+```
+
+### Communication with plasma cells
+
+Communication axes with plasma cells as sender or receiver at p < 0.05, counted per
+signalling pathway and coloured by partner cell type. Bars to the right count axes that
+are stronger in males, bars to the left those that are stronger in females. An arrow pointing
+down is a signal into plasma cells, an arrow pointing up a signal out of them, and a
+circle is plasma to plasma. A black outline marks a tile with an axis at FDR < 0.05. A
+pathway is shown with at least three axes, or one at FDR < 0.05, up to nine per side.
+
+```{r}
+#| label: communication-panel
+#| fig-width: 3.2
+#| fig-height: 2.8
+#| out-width: 80%
+
+comm_panel <- plot_plasma_axes(
+  comm_axes,
+  order_cell_types(
+    c(comm_axes$source, comm_axes$target), c("epithelial", "secretory", "progenitor")
+  ),
+  title = "Male versus female",
+  up_label = "higher in males", down_label = "higher in females"
+) +
+  guides(fill = guide_legend(nrow = 1)) +
+  theme(legend.position = "bottom", legend.key.spacing.x = unit(1.2, "mm"))
+comm_panel + guides(fill = guide_legend(nrow = 2))
+
+# The figure has the key of the partners in a row of its own.
+comm_legend <- ggplotGrob(comm_panel)
+comm_legend <- comm_legend$grobs[[which(comm_legend$layout$name == "guide-box-bottom")]]
+```
+
+## Row 2: plasma cells
+
+### TNF signalling in plasma cells
+
+Left: pseudobulk scores of female (F) and male (M) samples, adjusted for plasma
+proportion, cell number and dataset by assay. Right: the cell scores, adjusted in the
+same way, on the UMAP of each sex.
+
+```{r}
+#| label: plasma-tnf
+#| fig-width: 2.4
+#| fig-height: 1.75
+#| out-width: 65%
+
+plasma_tnf <- plasma_module("TNF")
+plasma_tnf
+module_table(plasma_shown, plasma_modules[["TNF"]])
+```
+
+### MYC targets in plasma cells
+
+Left: pseudobulk scores of female (F) and male (M) samples, adjusted for plasma
+proportion, cell number and dataset by assay. Right: the cell scores, adjusted in the
+same way, on the UMAP of each sex. The two MYC target
+sets are scored separately, and each cluster shows its own significant set.
+
+```{r}
+#| label: plasma-myc
+#| fig-width: 2.4
+#| fig-height: 1.75
+#| out-width: 65%
+
+plasma_myc <- plasma_module("MYC targets")
+plasma_myc
+module_table(plasma_shown, plasma_modules[["MYC targets"]])
+```
+
+### Protein secretion in plasma cells
+
+Left: pseudobulk scores of female (F) and male (M) samples, adjusted for plasma
+proportion, cell number and dataset by assay. Right: the cell scores, adjusted in the
+same way, on the UMAP of each sex.
+
+```{r}
+#| label: plasma-secretion
+#| fig-width: 2.4
+#| fig-height: 1.75
+#| out-width: 65%
+
+plasma_secretion <- plasma_module("Protein secretion")
+plasma_secretion
+module_table(plasma_shown, plasma_modules[["Protein secretion"]])
+```
+
+## Row 3: epithelium
+
+### Epithelial subtypes
+
+UMAP of the epithelial cells, coloured by subtype. The coordinates are read from
+`intestine_epithelial_cells.rds`.
+
+```{r}
+#| label: epithelial-map
+#| fig-width: 3
+#| fig-height: 3.4
+#| out-width: 50%
+
+epithelial_map <- plot_subtype_map(
+  epithelial_cells, epithelial_colors, size = 0.06, alpha = 0.45
+) +
+  legend_below(ncol = 2) + ggtitle("Epithelium") + theme(plot.title = element_text(size = 8))
+epithelial_map
+```
+
+### Epithelial pathways that differ between the sexes
+
+Hallmark pathways at FDR < 0.05 for sex that go in the same direction with the plasma
+proportion. Bars and stars as for the plasma cells.
+
+```{r}
+#| label: epithelial-bars-panel
+#| fig-width: 2.2
+#| fig-height: 4
+#| out-width: 65%
+
+epithelial_bars <- plot_pathway_bars(
+  epithelial_pathways, pathway_names, epithelial_colors, text_size = 3.6
+)
+epithelial_bars
+```
+
+### Enrichment in the epithelium
+
+Enrichment curves for sex of the epithelial pathways mapped below, in the subtypes where
+the pathway is also significant for the plasma proportion; the six with the lowest FDR
+for the plasma proportion.
+
+```{r}
+#| label: epithelial-curves-panel
+#| fig-width: 2.7
+#| fig-height: 2.6
+#| out-width: 75%
+
+epithelial_curves <- filter(epithelial_shown, p.adjust_plasma < 0.05) |>
+  slice_head(n = 6) |>
+  mutate(label = short_name(pathway_id, pathway_names))
+epithelial_curves_panel <- plot_gsea_grid(epithelial_gsea, epithelial_curves, "Epithelium")
+epithelial_curves_panel
+select(epithelial_curves, label, subtype, NES, FDR = p.adjust, `FDR, plasma` = p.adjust_plasma) |>
+  knitr::kable(digits = 4)
+```
+
+### Oxidative phosphorylation in the epithelium
+
+Top: female and male samples and cells, adjusted for plasma proportion, cell number and
+dataset by assay. Bottom: low and high plasma proportion, adjusted for sex instead;
+samples and cells are each split at their median.
+
+```{r}
+#| label: epithelial-oxphos
+#| fig-width: 5
+#| fig-height: 2.6
+#| out-width: 90%
+
+epithelial_oxphos <- epithelial_module("OXPHOS")
+epithelial_oxphos
+module_table(epithelial_shown, epithelial_modules[["OXPHOS"]])
+```
+
+## Row 4: epithelium
+
+### Interferon alpha in the epithelium
+
+Top: female and male samples and cells, adjusted for plasma proportion, cell number and
+dataset by assay. Bottom: low and high plasma proportion, adjusted for sex instead;
+samples and cells are each split at their median.
+
+```{r}
+#| label: epithelial-ifna
+#| fig-width: 5
+#| fig-height: 2.6
+#| out-width: 90%
+
+epithelial_ifna <- epithelial_module("IFN-alpha")
+epithelial_ifna
+module_table(epithelial_shown, epithelial_modules[["IFN-alpha"]])
+```
+
+### Coagulation in the epithelium
+
+Top: female and male samples and cells, adjusted for plasma proportion, cell number and
+dataset by assay. Bottom: low and high plasma proportion, adjusted for sex instead;
+samples and cells are each split at their median.
+
+```{r}
+#| label: epithelial-coagulation
+#| fig-width: 5
+#| fig-height: 2.6
+#| out-width: 90%
+
+epithelial_coagulation <- epithelial_module("Coagulation")
+epithelial_coagulation
+module_table(epithelial_shown, epithelial_modules[["Coagulation"]])
+```
+
+### MYC targets V2 in the epithelium
+
+Top: female and male samples and cells, adjusted for plasma proportion, cell number and
+dataset by assay. Bottom: low and high plasma proportion, adjusted for sex instead;
+samples and cells are each split at their median.
+
+```{r}
+#| label: epithelial-myc
+#| fig-width: 5
+#| fig-height: 2.6
+#| out-width: 90%
+
+epithelial_myc <- epithelial_module("MYC targets V2")
+epithelial_myc
+module_table(epithelial_shown, epithelial_modules[["MYC targets V2"]])
+```
+
+# Assembled figure
+
+The panels above, at their printed size.
+
+```{r}
+#| label: figure
+#| fig-width: 7.2
+#| fig-height: 9.45
+
+figure <- wrap_plots(
+  figure_row(
+    plasma_map / plot_spacer() + plot_layout(heights = c(0.7, 0.3)),
+    plasma_bars, plasma_curves_panel,
+    comm_panel + theme(legend.position = "none"),
+    widths = c(11, 24, 39, 26)
+  ),
+  wrap_elements(full = comm_legend),
+  figure_row(
+    plasma_tnf, plasma_myc, plasma_secretion,
+    widths = c(1, 1, 1)
+  ),
+  figure_row(
+    epithelial_map, epithelial_bars, epithelial_curves_panel, epithelial_oxphos,
+    widths = c(16, 16, 34, 34)
+  ),
+  figure_row(
+    epithelial_ifna, epithelial_coagulation, epithelial_myc,
+    widths = c(1, 1, 1)
+  ),
+  ncol = 1, heights = c(1, 0.16, 0.7, 1, 1)
+)
+
+output_dir <- path_processed("plasma_niche_figures")
+dir.create(output_dir, recursive = TRUE, showWarnings = FALSE)
+ggsave(
+  file.path(output_dir, "plasma_niche_intestine_sex.pdf"), figure,
+  width = 183, height = 240, units = "mm"
+)
+figure
+```
+
+**Plasma cells (rows 1–2) and epithelium (rows 3–4) of the large intestine in males
+against females, 40 to 80 years.** Row 1: plasma cell clusters; pathways that differ
+between the sexes; enrichment curves; communication with plasma cells, with its partner
+key underneath. Row 2: TNF, MYC targets and protein secretion. Row 3: epithelial
+subtypes, pathways, enrichment curves and oxidative phosphorylation. Row 4: interferon
+alpha, coagulation and MYC targets V2. Each module has box plots of the pseudobulk
+scores beside maps of the cell scores.
+
+# From cell counts to the maps
+
+The code below made the `*_cells.rds` files and is not run here, because it needs the
+counts of single cells, which are not part of the deposit. The counts come from
+cellNexus. First, the UMAP coordinates:
+
+```{r}
+#| label: counts-to-umap
+#| eval: false
+
+# `sce`: raw counts of every quality-controlled cell of the compartment, from
+# cellNexus, with genes present in at least two thirds of the datasets. Samples
+# with fewer than 10 cells are removed, and so are plasma cells of datasets without
+# any heavy-chain counts.
+embed_cells <- function(sce, n_hvg, n_pcs, hvg_exclude, keep_hvg = NULL,
+                        size_factor_exclude = NULL) {
+  set.seed(42)
+  matching <- \(pattern) grepl(pattern, SummarizedExperiment::rowData(sce)$symbol)
+  for_size <- if (!is.null(size_factor_exclude)) !matching(size_factor_exclude)
+  SingleCellExperiment::sizeFactors(sce) <- scuttle::librarySizeFactors(
+    sce, subset_row = for_size
+  )
+  sce <- scuttle::logNormCounts(sce)
+  variance <- scran::modelGeneVar(sce, block = sce$dataset_id)
+  hvg <- scran::getTopHVGs(variance[!matching(hvg_exclude), ], n = n_hvg) |>
+    union(keep_hvg)
+  sce <- scater::runPCA(
+    sce, subset_row = hvg, ncomponents = n_pcs, BSPARAM = BiocSingular::RandomParam()
+  )
+  SingleCellExperiment::reducedDim(sce, "HARMONY") <- harmony::RunHarmony(
+    SingleCellExperiment::reducedDim(sce, "PCA"),
+    meta_data = as.data.frame(SummarizedExperiment::colData(sce)), vars_use = "sample_id"
+  )
+  scater::runUMAP(
+    sce, dimred = "HARMONY", name = "UMAP", BNPARAM = BiocNeighbors::AnnoyParam()
+  )
+}
+
+epithelial_sce <- embed_cells(
+  epithelial_sce, n_hvg = 500, n_pcs = 30, hvg_exclude = "^MT-|^RP[LS]|^MALAT1$",
+  size_factor_exclude = "^MT-|^RP[LS]|^MALAT1$"
+)
+# Plasma cells: antibody genes are clonal, so only heavy-chain constant genes and
+# JCHAIN are used. `heavy_chain_genes` holds their Ensembl identifiers.
+plasma_sce <- embed_cells(
+  plasma_sce, n_hvg = 2000, n_pcs = 50,
+  hvg_exclude = "^IG[KL]C|^IG[HKL][VJ]|^IGLL", keep_hvg = heavy_chain_genes
+)
+# Clusters with higher B cell than plasma cell markers are removed, and the UMAP of
+# the mature plasma cells is computed again on the same Harmony space.
+mature_sce <- scater::runUMAP(
+  plasma_sce[, plasma_sce$compartment == "mature_plasma"],
+  dimred = "HARMONY", name = "UMAP", BNPARAM = BiocNeighbors::AnnoyParam()
+)
+```
+
+Then the UCell score of each cell, on the genes tested in each pathway shown.
+
+```{r}
+#| label: counts-to-scores
+#| eval: false
+
+# <compartment>_cell_counts.h5: genes by cells, sparse; <compartment>_cell_metadata.csv.gz:
+# the same cells with subtype, UMAP coordinates and donor covariates.
+counts_dir <- path_processed("plasma_niche_cell_counts")
+
+save_cell_scores <- function(compartment, gsea, shown) {
+  counts <- HDF5Array::TENxMatrix(
+    file.path(counts_dir, paste0(compartment, "_cell_counts.h5")), "matrix"
+  )
+  cells <- readr::read_csv(
+    file.path(counts_dir, paste0(compartment, "_cell_metadata.csv.gz")), show_col_types = FALSE
+  )
+  stopifnot(identical(cells$cell, colnames(counts)))
+  scores <- score_cells(counts, module_gene_sets(gsea, shown), params$workers)
+  bind_cols(cells, as_tibble(scores)) |>
+    saveRDS(file.path(plasma_niche_root(), paste0(compartment, "_cells.rds")), compress = "xz")
+}
+save_cell_scores("intestine_plasma", plasma_gsea, plasma_shown)
+save_cell_scores("intestine_epithelial", epithelial_gsea, epithelial_shown)
+```
+
+# Results tables
+
+```{r}
+#| label: tables
+
+readr::write_csv(
+  bind_rows(
+    plasma_sex = plasma_calls, epithelial_sex = epithelial_calls,
+    epithelial_plasma = epithelial_plasma_calls, .id = "coefficient"
+  ),
+  file.path(output_dir, "plasma_niche_intestine_sex_enrichment.csv")
+)
+readr::write_csv(
+  map_dfr(
+    list(plasma = plasma_models, epithelial = epithelial_models),
+    \(models) map_dfr(models, \(m) m$tables$sexmale, .id = "subtype"),
+    .id = "compartment"
+  ),
+  file.path(output_dir, "plasma_niche_intestine_sex_expression.csv")
+)
+readr::write_csv(comm_axes, file.path(output_dir, "plasma_niche_intestine_sex_communication.csv"))
+```
+
+```{r}
+#| label: session
+
+sessionInfo()
+```

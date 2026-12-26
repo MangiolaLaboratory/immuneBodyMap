@@ -1,0 +1,927 @@
+---
+title: "Plasma niche of the lung — pathway changes at 50 years and over"
+date: today
+date-format: "DD MMM YYYY"
+title-block-banner: true
+author:
+  - name: Stefano Mangiola
+    affiliation:
+      - id: sgc
+        name: SAiGENCI, The University of Adelaide
+format:
+  html:
+    theme: minty
+    toc: true
+    toc-location: left
+    toc-title: "Menu"
+    code-fold: true
+    code-line-numbers: true
+    embed-resources: true
+execute:
+  warning: false
+  message: false
+knitr:
+  opts_chunk:
+    dpi: 300
+params:
+  # "published" reproduces the published figure; "recomputed" uses this session.
+  enrichment: "published"
+  workers: 3
+abstract: |
+  Reproduces the lung plasma niche figure. Plasma cells and epithelial cells of
+  donors aged 50 years and over are compared with those of younger donors, using
+  pseudobulk differential expression, gene-set enrichment, UCell pathway scores
+  and cell-cell communication.
+---
+
+# Inputs
+
+Seven files, downloaded to `data/zenodo_release/plasma_niche/` or to the folder
+named by `PLASMA_NICHE_DATA`. Sizes and columns are in
+[`manifests/plasma_niche_inputs.csv`](../manifests/plasma_niche_inputs.csv).
+
+| File | Used for |
+|---|---|
+| `lung_plasma_pseudobulk.rds` | Differential expression, enrichment and box plots, plasma cells |
+| `lung_epithelial_pseudobulk.rds` | The same, epithelium |
+| `lung_plasma_cells.rds` | Plasma cell UMAPs: coordinates and UCell scores |
+| `lung_epithelial_cells.rds` | Epithelial UMAPs, the same (150,000 cells drawn) |
+| `lung_communication_samples.csv.gz`, `lung_communication_pairs.csv.gz`, `lung_communication_plasma_axes.csv.gz` | Communication panel |
+
+Gene sets come from the `msigdbr` package. The cell scores are read; the code that made
+them from counts is in [From cell counts to the maps](#from-cell-counts-to-the-maps).
+Everything else is computed here.
+
+```{r}
+#| label: setup
+
+library(dplyr)
+library(tidyr)
+library(purrr)
+library(ggplot2)
+library(patchwork)
+
+source("../R/paths.R")
+source("../R/plasma_niche_analysis.R")
+source("../R/plasma_niche_plots.R")
+
+Sys.setenv(OMP_NUM_THREADS = "1", OPENBLAS_NUM_THREADS = "1")
+```
+
+```{r}
+#| label: palettes
+
+plasma_labels <- c(
+  MP2 = "IgG plasma", MP4 = "IgA plasma",
+  MP5 = "Mixed isotype, high secretory/stress", MP6 = "Mixed isotype, low JCHAIN"
+)
+plasma_colors <- set_names(RColorBrewer::brewer.pal(4, "Set2"), names(plasma_labels))
+epithelial_labels <- c(
+  Airway_secretory = "Airway secretory", Alveolar = "Alveolar",
+  Basal = "Basal", Ciliated = "Ciliated"
+)
+epithelial_colors <- set_names(RColorBrewer::brewer.pal(4, "Set1"), names(epithelial_labels))
+```
+
+# Profiles and cells
+
+Each profile is the summed counts of one subtype in one sample, with at least 10
+cells. The plasma proportion is the counted fraction of plasma cells in the sample.
+
+```{r}
+#| label: load
+
+plasma <- read_profiles("lung_plasma_pseudobulk.rds")
+epithelial <- read_profiles("lung_epithelial_pseudobulk.rds")
+
+list(plasma = plasma, epithelial = epithelial) |>
+  map_dfr(\(pb) as.data.frame(SummarizedExperiment::colData(pb)), .id = "compartment") |>
+  summarise(
+    profiles = n(), under_50 = sum(age_50 == 0), over_50 = sum(age_50 == 1),
+    datasets = n_distinct(dataset_id), cells = sum(n_cells),
+    .by = c(compartment, subtype)
+  ) |>
+  knitr::kable()
+```
+
+```{r}
+#| label: cells
+
+# Cells drawn on the maps, with one score column per pathway.
+plasma_cells <- read_cells("lung_plasma_cells.rds", plasma)
+epithelial_cells <- read_cells("lung_epithelial_cells.rds", epithelial)
+```
+
+# Differential expression
+
+For each subtype, edgeR (robust likelihood-ratio test, TMMwsp scaling) fits
+
+$$
+\text{expression} \sim \operatorname{asin}\sqrt{\text{plasma proportion}} +
+\text{age} \ge 50 + \log(\text{cells}) + \text{dataset} \times \text{assay}
+$$
+
+and the age coefficient is tested. Genes need 10 counts per million in 70% of the
+smaller age group. Plasma clusters have fewer profiles (minimum 10) and use tagwise
+dispersion; epithelial subtypes (minimum 20) use a common dispersion.
+
+```{r}
+#| label: differential-expression
+
+plasma_models <- fit_subtypes(
+  plasma, term = "age_50", contrasts = "age_50", min_profiles = 10, dispersion = "tagwise"
+)
+epithelial_models <- fit_subtypes(
+  epithelial, term = "age_50", contrasts = "age_50", min_profiles = 20, dispersion = "common"
+)
+
+list(plasma = plasma_models, epithelial = epithelial_models) |>
+  map_dfr(
+    \(models) map_dfr(models, \(m) m$tables$age_50, .id = "subtype"),
+    .id = "compartment"
+  ) |>
+  summarise(
+    genes = n(), higher = sum(FDR < 0.05 & logFC > 0), lower = sum(FDR < 0.05 & logFC < 0),
+    .by = c(compartment, subtype)
+  ) |>
+  knitr::kable(caption = "Genes higher or lower at 50 and over, FDR < 0.05.")
+```
+
+# Gene-set enrichment
+
+Genes are ranked by the signed z score of the age coefficient. The false discovery
+rate is computed within a subtype and a collection.
+
+Enrichment p-values are Monte Carlo estimates, and the published run was not seeded.
+Pathways close to 0.05 can therefore change side between runs. The figure uses the
+published values (`enrichment: "published"`), stored in
+`data/intermediate/plasma_niche/published_enrichment.csv.gz`; the table compares them
+with the seeded enrichment computed here.
+
+```{r}
+#| label: enrichment
+
+plasma_gsea <- run_gsea(
+  plasma_models, "age_50", read_gene_sets(c("Hallmark", "GO_BP")), params$workers
+)
+epithelial_gsea <- run_gsea(
+  epithelial_models, "age_50", read_gene_sets("Hallmark"), params$workers
+)
+plasma_calls <- enrichment_calls(plasma_gsea, "lung_plasma_age", params$enrichment)
+epithelial_calls <- enrichment_calls(epithelial_gsea, "lung_epithelial_age", params$enrichment)
+
+bind_rows(
+  compare_enrichment(plasma_calls, plasma_gsea),
+  compare_enrichment(epithelial_calls, epithelial_gsea)
+) |>
+  knitr::kable(digits = 4)
+```
+
+```{r}
+#| label: significant-pathways
+
+plasma_pathways <- filter(plasma_calls, p.adjust < 0.05)
+epithelial_pathways <- filter(epithelial_calls, p.adjust < 0.05)
+
+bind_rows(plasma = plasma_pathways, epithelial = epithelial_pathways, .id = "compartment") |>
+  filter(database == "Hallmark") |>
+  arrange(compartment, subtype, NES) |>
+  DT::datatable(filter = "top", rownames = FALSE) |>
+  DT::formatSignif(c("NES", "p.adjust"), 3)
+```
+
+# Pathway scores
+
+UCell scores of the genes tested in each set. Box plots and maps show the score
+with the other model terms removed: plasma proportion, cell number and dataset by
+assay for the age split, and age, cell number and dataset by assay for the plasma
+split. Age is removed or kept here as three windows (under 20, 20–49, 50 and over).
+
+```{r}
+#| label: profile-scores
+
+plasma_modules <- tribble(
+  ~database, ~pathway_id, ~title,
+  "Hallmark", "HALLMARK_OXIDATIVE_PHOSPHORYLATION", "OXPHOS (age down)",
+  "GO_BP", "GOBP_RIBOSOME_BIOGENESIS", "Ribosome biogenesis (age down)",
+  "Hallmark", "HALLMARK_TNFA_SIGNALING_VIA_NFKB", "TNF-alpha signaling (age up)"
+)
+epithelial_modules <- tribble(
+  ~database, ~pathway_id, ~title,
+  "Hallmark", "HALLMARK_OXIDATIVE_PHOSPHORYLATION", "OXPHOS (age)",
+  "Hallmark", "HALLMARK_TNFA_SIGNALING_VIA_NFKB", "TNF-alpha (age)",
+  "Hallmark", "HALLMARK_HYPOXIA", "Hypoxia (age up)",
+  "Hallmark", "HALLMARK_INTERFERON_GAMMA_RESPONSE", "IFN gamma (age down)"
+)
+
+# A panel shows every subtype in which the pathway changes with age.
+plasma_shown <- semi_join(plasma_pathways, plasma_modules, by = c("database", "pathway_id"))
+epithelial_shown <- semi_join(
+  epithelial_pathways, epithelial_modules, by = c("database", "pathway_id")
+)
+
+age_group <- \(age_50) factor(ifelse(age_50 == 1, "Old", "Young"), c("Young", "Old"))
+score_modules <- function(profiles, gsea, shown) {
+  profiles |>
+    score_profiles(adjust_profiles(profiles, "age_window"), gsea, shown) |>
+    mutate(group = age_group(age_50))
+}
+plasma_scores <- score_modules(plasma, plasma_gsea, plasma_shown)
+epithelial_scores <- score_modules(epithelial, epithelial_gsea, epithelial_shown)
+```
+
+The functions below draw one pathway: pseudobulk scores as box plots, one point per
+profile, beside the cell scores on the UMAP. The colour scale of the maps runs from the
+2nd to the 98th percentile; subtypes in which the pathway does not change are grey.
+
+```{r}
+#| label: module-functions
+
+plasma_module <- function(id) {
+  subtypes <- sort(plasma_shown$subtype[plasma_shown$pathway_id == id])
+  score <- adjust_cell_scores(
+    plasma_cells[[id]], plasma_cells, subtypes, "age_window", "age_window"
+  )
+  boxes <- plot_score_boxes(
+    filter(plasma_scores, pathway_id == id), "group", "score_group", plasma_colors
+  )
+  maps <- plot_score_maps(
+    plasma_cells, score, subtypes, age_group(plasma_cells$age_50), size = 0.4
+  ) +
+    module_title(
+      plasma_modules$title[plasma_modules$pathway_id == id],
+      sprintf("%s (%s)", id, paste(subtypes, collapse = "+"))
+    )
+  boxes + (wrap_elements(full = maps) / plot_spacer() + plot_layout(heights = c(1, 0.22))) +
+    plot_layout(widths = c(0.32, 1))
+}
+
+# Top: under 50 and 50 and over. Bottom: plasma proportion, with the maps split at
+# the median cell.
+split_median <- function(x) factor(ifelse(x <= median(x), "low", "high"), c("low", "high"))
+
+epithelial_module <- function(id) {
+  subtypes <- sort(epithelial_shown$subtype[epithelial_shown$pathway_id == id])
+  meta <- epithelial_cells
+  maps <- map(c(group = "age_window", plasma = plasma_term), \(keep) {
+    score <- adjust_cell_scores(
+      epithelial_cells[[id]], meta, subtypes, "age_window", keep
+    )
+    split <- if (keep == plasma_term) split_median(meta[[plasma_term]]) else age_group(meta$age_50)
+    plot_score_maps(meta, score, subtypes, split, background_size = 0.2, show_split = FALSE)
+  })
+  maps$group <- maps$group + module_title(
+    epithelial_modules$title[epithelial_modules$pathway_id == id],
+    sprintf("%s (%s)", id, paste(subtypes, collapse = "+"))
+  )
+  scores <- filter(epithelial_scores, pathway_id == id)
+  boxes <- plot_score_boxes(scores, "group", "score_group", epithelial_colors) /
+    plot_score_boxes(scores, "plasma_group", "score_plasma", epithelial_colors)
+  (boxes | (maps$group / maps$plasma)) + plot_layout(widths = c(0.32, 1))
+}
+
+# Enrichment behind a panel, one row per subtype shown.
+module_table <- function(shown, id) {
+  filter(shown, pathway_id == id) |>
+    arrange(subtype) |>
+    select(subtype, pathway_id, NES, FDR = p.adjust) |>
+    knitr::kable(digits = c(0, 0, 2, 4))
+}
+```
+
+# Pathway levels under and over 50
+
+Predicted score in each age group, from a linear model of the unadjusted scores with
+the same terms, at the mean of the other covariates. Single genes use the edgeR fit.
+A thick line and stars mark a pathway (enrichment) or gene (edgeR) at FDR < 0.05.
+
+```{r}
+#| label: levels
+
+plasma_trends <- tribble(
+  ~database, ~pathway_id, ~label,
+  "Hallmark", "HALLMARK_OXIDATIVE_PHOSPHORYLATION", "OXPHOS",
+  "Hallmark", "HALLMARK_TNFA_SIGNALING_VIA_NFKB", "TNF",
+  "GO_BP", "GOBP_CYTOPLASMIC_TRANSLATION", "Translation",
+  "Hallmark", "HALLMARK_MYC_TARGETS_V1", "MYC",
+  "Hallmark", "HALLMARK_INFLAMMATORY_RESPONSE", "Inflammation",
+  "GO_BP", "GOBP_RIBOSOME_BIOGENESIS", "Ribosome biog.",
+  "Hallmark", "HALLMARK_FATTY_ACID_METABOLISM", "Fatty acid",
+  "Hallmark", "HALLMARK_GLYCOLYSIS", "Glycolysis"
+)
+epithelial_trends <- tribble(
+  ~database, ~pathway_id, ~label,
+  "Hallmark", "HALLMARK_OXIDATIVE_PHOSPHORYLATION", "OXPHOS",
+  "Hallmark", "HALLMARK_MYC_TARGETS_V1", "MYC",
+  "Hallmark", "HALLMARK_TNFA_SIGNALING_VIA_NFKB", "TNF–NF-κB",
+  "Hallmark", "HALLMARK_P53_PATHWAY", "p53",
+  "Hallmark", "HALLMARK_INTERFERON_GAMMA_RESPONSE", "IFNγ",
+  "Hallmark", "HALLMARK_EPITHELIAL_MESENCHYMAL_TRANSITION", "EMT",
+  "Hallmark", "HALLMARK_HYPOXIA", "Hypoxia",
+  "Hallmark", "HALLMARK_APOPTOSIS", "Apoptosis",
+  "Hallmark", "HALLMARK_IL6_JAK_STAT3_SIGNALING", "IL6/JAK/STAT",
+  "gene", "CCL28", "CCL28",
+  "gene", "TNFSF13", "APRIL"
+)
+
+# Prediction for each age group with every other column at its mean.
+predict_age <- function(coefficients, design) {
+  coefficients[is.na(coefficients)] <- 0
+  others <- setdiff(colnames(design), "age_50")
+  under <- drop(coefficients[, others] %*% colMeans(design[, others]))
+  tibble(id = rownames(coefficients), `1` = under, `2` = under + coefficients[, "age_50"]) |>
+    pivot_longer(c("1", "2"), names_to = "age", values_to = "level", names_transform = as.numeric)
+}
+
+age_levels <- function(profiles, models, gsea, calls, trends) {
+  sets <- filter(trends, database != "gene")
+  genes <- filter(trends, database == "gene")
+  imap_dfr(models, function(model, subtype) {
+    pb <- profiles[, profiles$subtype == subtype]
+    pb$dataset_assay <- droplevels(pb$dataset_assay)
+    design <- model.matrix(
+      reformulate(c(plasma_term, "age_50", "log_cell_count", "dataset_assay")),
+      as.data.frame(SummarizedExperiment::colData(pb))
+    )
+    scores <- ucell_scores(
+      edgeR::cpm(as.matrix(SummarizedExperiment::assay(pb)), log = TRUE),
+      pmap(sets, \(database, pathway_id, label) {
+        pathway_genes(gsea, database, subtype, pathway_id)
+      }) |> set_names(sets$pathway_id)
+    )
+    pathway_levels <- predict_age(t(lm.fit(design, scores)$coefficients), design) |>
+      left_join(
+        calls |>
+          filter(subtype == .env$subtype) |>
+          select(id = pathway_id, fdr = p.adjust),
+        by = "id"
+      )
+    symbols <- if (nrow(genes)) {
+      set_names(genes$pathway_id, map_genes(genes$pathway_id, "SYMBOL", "ENSEMBL"))
+    }
+    gene_levels <- predict_age(model$fit$coefficients, model$fit$design) |>
+      filter(id %in% names(symbols)) |>
+      left_join(select(model$tables$age_50, id = ensembl, fdr = FDR), by = "id") |>
+      # edgeR coefficients are natural-log proportions.
+      mutate(id = unname(symbols[id]), level = (level + log(1e6)) / log(2))
+    bind_rows(pathway_levels, gene_levels) |> mutate(subtype = .env$subtype)
+  }) |>
+    mutate(label = factor(trends$label[match(id, trends$pathway_id)], trends$label))
+}
+
+plot_age_levels <- function(levels, colors, shapes, y_label) {
+  points <- mutate(
+    levels,
+    subtype = factor(subtype, names(colors)),
+    x = age + (as.numeric(subtype) - (length(colors) + 1) / 2) * 0.08
+  )
+  stars <- points |>
+    filter(fdr < 0.05) |>
+    summarise(x = mean(x), level = mean(level), fdr = fdr[[1]], .by = c(label, subtype)) |>
+    mutate(star = case_when(fdr < 0.001 ~ "***", fdr < 0.01 ~ "**", TRUE ~ "*"))
+  key <- tibble(
+    label = factor(levels(points$label)[[1]], levels(points$label)),
+    text = "* FDR<0.05\n** <0.01\n*** <0.001"
+  )
+  ggplot(points, aes(x, level, colour = subtype)) +
+    geom_line(aes(linewidth = fdr < 0.05, alpha = fdr < 0.05)) +
+    geom_point(aes(shape = subtype), size = 2) +
+    ggrepel::geom_text_repel(
+      data = stars, aes(label = star),
+      size = 2.2, colour = "grey15", fontface = "bold",
+      segment.size = 0.15, segment.colour = "grey50", min.segment.length = 0,
+      box.padding = 0.12, point.padding = 0.05, force = 0.4, max.overlaps = Inf, seed = 1
+    ) +
+    geom_text(
+      data = key, aes(-Inf, Inf, label = text), inherit.aes = FALSE,
+      hjust = -0.02, vjust = 1.15, size = 1.55, lineheight = 0.9, colour = "grey20"
+    ) +
+    facet_wrap(~label, scales = "free_y", ncol = 4) +
+    scale_colour_manual(values = colors) +
+    scale_shape_manual(values = shapes) +
+    scale_linewidth_manual(values = c(`FALSE` = 0.3, `TRUE` = 0.7)) +
+    scale_alpha_manual(values = c(`FALSE` = 0.5, `TRUE` = 0.9)) +
+    scale_x_continuous(breaks = 1:2, labels = c("<50", ">=50")) +
+    labs(x = "Age group", y = y_label) +
+    theme_bw(base_size = 9) +
+    theme(
+      text = element_text(size = 6),
+      legend.position = "none",
+      strip.text = element_text(size = 5),
+      strip.background = element_blank(),
+      panel.grid = element_blank(),
+      axis.text.x = element_text(size = 5),
+      axis.text.y = element_blank(),
+      axis.ticks.y = element_blank()
+    )
+}
+
+plasma_levels <- age_levels(
+  plasma, plasma_models, plasma_gsea, plasma_calls, plasma_trends
+)
+epithelial_levels <- age_levels(
+  epithelial, epithelial_models, epithelial_gsea, epithelial_calls, epithelial_trends
+)
+```
+
+# Communication with plasma cells
+
+An axis is a sender, a receiver and a signalling pathway; its strength in a sample is
+the CellChat pathway probability distributed with cellNexus. The log10 strength is
+modelled with the same terms as expression, where the number of cells is that of the
+whole sample. An axis needs 20 samples and both age groups. A cell type needs 10
+partners as sender and 10 as receiver. The false discovery rate is computed across the
+axes with plasma cells as sender or receiver.
+
+```{r}
+#| label: communication
+
+read_input <- \(file) readr::read_csv(path_plasma_niche(file), show_col_types = FALSE)
+comm_samples <- read_input("lung_communication_samples.csv.gz") |>
+  mutate(
+    prop_plasma_arcsin_sqrt = asin(sqrt(prop_plasma_counted)),
+    age_50 = as.numeric(age_years >= 50),
+    log_cell_count = as.numeric(scale(log1p(n_cells)))
+  )
+testable <- \(data) nrow(data) >= 20 && n_distinct(data$age_50) == 2
+
+partners <- read_input("lung_communication_pairs.csv.gz") |>
+  inner_join(comm_samples, by = "sample_id") |>
+  nest(.by = c(source, target)) |>
+  filter(map_lgl(data, testable))
+kept_types <- intersect(
+  names(which(table(partners$source) >= 10)), names(which(table(partners$target) >= 10))
+)
+
+fit_age_axis <- function(data) {
+  formula <- reformulate(
+    c(
+      plasma_term, "age_50", "log_cell_count",
+      if (n_distinct(data$dataset_assay) > 1) "dataset_assay"
+    ),
+    response = "log_strength"
+  )
+  fit <- lm(formula, data)
+  if (anyNA(coef(fit))) return(tibble())
+  age <- summary(fit)$coefficients["age_50", ]
+  tibble(n_samples = nrow(data), estimate = age[["Estimate"]], p_value = age[["Pr(>|t|)"]])
+}
+comm_axes <- read_input("lung_communication_plasma_axes.csv.gz") |>
+  filter(source %in% kept_types, target %in% kept_types) |>
+  fit_communication(comm_samples, testable, fit_age_axis) |>
+  mutate(fdr = p.adjust(p_value, "BH"))
+
+comm_axes |>
+  summarise(axes = n(), p_below_0.05 = sum(p_value < 0.05), fdr_below_0.05 = sum(fdr < 0.05)) |>
+  knitr::kable()
+```
+
+# Figure panels
+
+The panels follow the order of the figure, one at a time. Each is stored as an object,
+and the last section only places these objects on the page. Text and points are sized
+for print, so the panels are enlarged here. Subtype colours are the same throughout.
+
+## Row 1: plasma cells
+
+### Plasma cell clusters
+
+UMAP of the plasma cells, coloured by cluster: MP2 is IgG plasma, MP4 IgA plasma, MP5
+mixed isotype with high secretory and stress genes, and MP6 mixed isotype with low
+JCHAIN. The coordinates are read from `lung_plasma_cells.rds`.
+
+```{r}
+#| label: plasma-map
+#| fig-width: 3
+#| fig-height: 3
+#| out-width: 50%
+
+plasma_map <- plot_subtype_map(plasma_cells, plasma_colors, size = 0.4) +
+  coord_equal(expand = FALSE)
+plasma_map + legend_below(ncol = 4)
+```
+
+### Plasma pathway levels under and over 50
+
+Predicted pathway score of each cluster in the two age groups, from the linear model in
+[Pathway levels under and over 50](#pathway-levels-under-and-over-50). A thick line and
+stars mark an enrichment FDR below 0.05. The vertical scale differs between pathways.
+
+```{r}
+#| label: plasma-levels-panel
+#| fig-width: 2.3
+#| fig-height: 2.5
+#| out-width: 70%
+
+plasma_levels_panel <- plot_age_levels(
+  plasma_levels, plasma_colors, c(16, 17, 15, 3), "Predicted UCell score"
+)
+plasma_levels_panel
+```
+
+### Enrichment in IgA plasma cells
+
+Enrichment curves of the same eight pathways in the IgA cluster (MP4). Genes are ordered
+from higher at 50 and over (left) to lower (right). NES is the normalised enrichment
+score.
+
+```{r}
+#| label: iga-curves-panel
+#| fig-width: 3.2
+#| fig-height: 2.6
+#| out-width: 75%
+
+curves <- function(calls, subtype, labels) {
+  calls <- calls[calls$subtype == subtype, ]
+  calls[match(names(labels), calls$pathway_id), ] |> mutate(label = labels)
+}
+iga_curves <- c(
+  HALLMARK_OXIDATIVE_PHOSPHORYLATION = "Oxidative phosphorylation",
+  HALLMARK_TNFA_SIGNALING_VIA_NFKB = "TNF signalling",
+  GOBP_CYTOPLASMIC_TRANSLATION = "Cytoplasmic translation",
+  HALLMARK_MYC_TARGETS_V1 = "MYC targets",
+  HALLMARK_INFLAMMATORY_RESPONSE = "Inflammatory response",
+  GOBP_RIBOSOME_BIOGENESIS = "Ribosome biogenesis",
+  HALLMARK_FATTY_ACID_METABOLISM = "Fatty acid metabolism",
+  HALLMARK_GLYCOLYSIS = "Glycolysis"
+)
+iga_calls <- curves(plasma_calls, "MP4", iga_curves)
+iga_curves_panel <- plot_gsea_grid(plasma_gsea, iga_calls, "IgA plasma")
+iga_curves_panel
+select(iga_calls, label, pathway_id, NES, FDR = p.adjust) |>
+  knitr::kable(digits = c(0, 0, 2, 4))
+```
+
+### Oxidative phosphorylation in plasma cells
+
+Left: pseudobulk scores of samples under 50 (Young) and 50 and over (Old), adjusted for
+plasma proportion, cell number and dataset by assay. Right: the cell scores, adjusted in
+the same way, on the UMAP of each age group.
+
+```{r}
+#| label: plasma-oxphos
+#| fig-width: 3.7
+#| fig-height: 1.8
+#| out-width: 75%
+
+plasma_oxphos <- plasma_module("HALLMARK_OXIDATIVE_PHOSPHORYLATION")
+plasma_oxphos
+module_table(plasma_shown, "HALLMARK_OXIDATIVE_PHOSPHORYLATION")
+```
+
+## Row 2: plasma cells
+
+### Ribosome biogenesis in plasma cells
+
+Left: pseudobulk scores of samples under 50 (Young) and 50 and over (Old), adjusted for
+plasma proportion, cell number and dataset by assay. Right: the cell scores, adjusted in
+the same way, on the UMAP of each age group.
+
+```{r}
+#| label: plasma-ribosome
+#| fig-width: 3.7
+#| fig-height: 1.8
+#| out-width: 75%
+
+plasma_ribosome <- plasma_module("GOBP_RIBOSOME_BIOGENESIS")
+plasma_ribosome
+module_table(plasma_shown, "GOBP_RIBOSOME_BIOGENESIS")
+```
+
+### TNF-alpha signalling in plasma cells
+
+Left: pseudobulk scores of samples under 50 (Young) and 50 and over (Old), adjusted for
+plasma proportion, cell number and dataset by assay. Right: the cell scores, adjusted in
+the same way, on the UMAP of each age group.
+
+```{r}
+#| label: plasma-tnf
+#| fig-width: 3.7
+#| fig-height: 1.8
+#| out-width: 75%
+
+plasma_tnf <- plasma_module("HALLMARK_TNFA_SIGNALING_VIA_NFKB")
+plasma_tnf
+module_table(plasma_shown, "HALLMARK_TNFA_SIGNALING_VIA_NFKB")
+```
+
+### Communication with plasma cells
+
+Communication axes with plasma cells as sender or receiver at p < 0.05, counted per
+signalling pathway and coloured by partner cell type. Bars to the right count axes that
+are stronger at 50 and over, bars to the left those that are weaker. An arrow pointing
+down is a signal into plasma cells, an arrow pointing up a signal out of them, and a
+circle is plasma to plasma. A black outline marks a tile with an axis at FDR < 0.05. A
+pathway is shown with at least three axes, or one at FDR < 0.05, up to nine per side.
+
+```{r}
+#| label: communication-panel
+#| fig-width: 3.4
+#| fig-height: 1.8
+#| out-width: 80%
+
+comm_panel <- plot_plasma_axes(
+  comm_axes, order_cell_types(kept_types, c("epithelial", "pneumocyte", "secretory")),
+  title = "Under 50 into age ≥ 50",
+  up_label = "Increase into age ≥ 50", down_label = "Decrease into age ≥ 50"
+) +
+  guides(fill = guide_legend(ncol = 2)) +
+  theme(legend.text = element_text(size = 5), legend.title = element_text(size = 7))
+comm_panel
+```
+
+## Row 3: epithelium
+
+### Epithelial subtypes
+
+UMAP of the 150,000 epithelial cells drawn, coloured by subtype. The coordinates are read
+from `lung_epithelial_cells.rds`.
+
+```{r}
+#| label: epithelial-map
+#| fig-width: 3
+#| fig-height: 3.2
+#| out-width: 50%
+
+epithelial_map <- plot_subtype_map(epithelial_cells, epithelial_colors, size = 0.24) +
+  coord_equal(expand = FALSE) + legend_below(ncol = 2)
+epithelial_map
+```
+
+### Epithelial pathway levels under and over 50
+
+As for the plasma cells. CCL28 and APRIL (TNFSF13) are single genes: their levels are
+log2 counts per million from the edgeR fit, and stars mark the edgeR FDR.
+
+```{r}
+#| label: epithelial-levels-panel
+#| fig-width: 2.3
+#| fig-height: 2.6
+#| out-width: 70%
+
+epithelial_levels_panel <- plot_age_levels(
+  epithelial_levels, epithelial_colors, c(17, 16, 15, 3),
+  "Predicted UCell score (single genes: log2 CPM)"
+)
+epithelial_levels_panel
+```
+
+### Enrichment in ciliated cells
+
+Enrichment curves of eight Hallmark pathways in ciliated cells, drawn as for the IgA
+plasma cells.
+
+```{r}
+#| label: ciliated-curves-panel
+#| fig-width: 3.2
+#| fig-height: 2.6
+#| out-width: 75%
+
+ciliated_curves <- c(
+  HALLMARK_OXIDATIVE_PHOSPHORYLATION = "Oxidative phosphorylation",
+  HALLMARK_MYC_TARGETS_V1 = "MYC targets",
+  HALLMARK_INTERFERON_GAMMA_RESPONSE = "Interferon gamma",
+  HALLMARK_TNFA_SIGNALING_VIA_NFKB = "TNF signalling",
+  HALLMARK_P53_PATHWAY = "p53 pathway",
+  HALLMARK_HYPOXIA = "Hypoxia",
+  HALLMARK_EPITHELIAL_MESENCHYMAL_TRANSITION = "EMT",
+  HALLMARK_APOPTOSIS = "Apoptosis"
+)
+ciliated_calls <- curves(epithelial_calls, "Ciliated", ciliated_curves)
+ciliated_curves_panel <- plot_gsea_grid(epithelial_gsea, ciliated_calls, "Ciliated")
+ciliated_curves_panel
+select(ciliated_calls, label, pathway_id, NES, FDR = p.adjust) |>
+  knitr::kable(digits = c(0, 0, 2, 4))
+```
+
+### Oxidative phosphorylation in the epithelium
+
+Top: samples and cells under 50 (Young) and 50 and over (Old), adjusted for plasma
+proportion, cell number and dataset by assay. Bottom: low and high plasma proportion,
+adjusted for age instead; samples and cells are each split at their median.
+
+```{r}
+#| label: epithelial-oxphos
+#| fig-width: 5
+#| fig-height: 2.6
+#| out-width: 90%
+
+epithelial_oxphos <- epithelial_module("HALLMARK_OXIDATIVE_PHOSPHORYLATION")
+epithelial_oxphos
+module_table(epithelial_shown, "HALLMARK_OXIDATIVE_PHOSPHORYLATION")
+```
+
+## Row 4: epithelium
+
+### TNF-alpha signalling in the epithelium
+
+Top: samples and cells under 50 (Young) and 50 and over (Old), adjusted for plasma
+proportion, cell number and dataset by assay. Bottom: low and high plasma proportion,
+adjusted for age instead; samples and cells are each split at their median.
+
+```{r}
+#| label: epithelial-tnf
+#| fig-width: 5
+#| fig-height: 2.6
+#| out-width: 90%
+
+epithelial_tnf <- epithelial_module("HALLMARK_TNFA_SIGNALING_VIA_NFKB")
+epithelial_tnf
+module_table(epithelial_shown, "HALLMARK_TNFA_SIGNALING_VIA_NFKB")
+```
+
+### Hypoxia in the epithelium
+
+Top: samples and cells under 50 (Young) and 50 and over (Old), adjusted for plasma
+proportion, cell number and dataset by assay. Bottom: low and high plasma proportion,
+adjusted for age instead; samples and cells are each split at their median.
+
+```{r}
+#| label: epithelial-hypoxia
+#| fig-width: 5
+#| fig-height: 2.6
+#| out-width: 90%
+
+epithelial_hypoxia <- epithelial_module("HALLMARK_HYPOXIA")
+epithelial_hypoxia
+module_table(epithelial_shown, "HALLMARK_HYPOXIA")
+```
+
+### Interferon gamma in the epithelium
+
+Top: samples and cells under 50 (Young) and 50 and over (Old), adjusted for plasma
+proportion, cell number and dataset by assay. Bottom: low and high plasma proportion,
+adjusted for age instead; samples and cells are each split at their median.
+
+```{r}
+#| label: epithelial-ifng
+#| fig-width: 5
+#| fig-height: 2.6
+#| out-width: 90%
+
+epithelial_ifng <- epithelial_module("HALLMARK_INTERFERON_GAMMA_RESPONSE")
+epithelial_ifng
+module_table(epithelial_shown, "HALLMARK_INTERFERON_GAMMA_RESPONSE")
+```
+
+# Assembled figure
+
+The panels above, at their printed size.
+
+```{r}
+#| label: figure
+#| fig-width: 7.2
+#| fig-height: 9.06
+
+# Row heights; the first-row module is as tall as the second row.
+heights <- c(1, 0.7, 1, 1)
+module_width <- 26
+
+figure <- wrap_plots(
+  figure_row(
+    plasma_map, plasma_levels_panel, iga_curves_panel,
+    wrap_elements(full = plasma_oxphos) /
+      plot_spacer() + plot_layout(heights = c(0.7, 0.3)),
+    widths = c(11, 31, 32, module_width)
+  ),
+  figure_row(
+    plasma_ribosome, plasma_tnf, comm_panel,
+    widths = c(module_width, module_width, 100 - 2 * module_width)
+  ),
+  figure_row(
+    epithelial_map, epithelial_levels_panel, ciliated_curves_panel, epithelial_oxphos,
+    widths = c(0.735, 1.4, 1.215, 1.15)
+  ),
+  figure_row(
+    epithelial_tnf, epithelial_hypoxia, epithelial_ifng,
+    plot_spacer(),
+    widths = c(module_width, module_width, module_width, 100 - 3 * module_width)
+  ),
+  ncol = 1, heights = heights
+)
+
+output_dir <- path_processed("plasma_niche_figures")
+dir.create(output_dir, recursive = TRUE, showWarnings = FALSE)
+ggsave(
+  file.path(output_dir, "plasma_niche_lung_age.pdf"), figure,
+  width = 183, height = 230, units = "mm"
+)
+figure
+```
+
+**Plasma cells (rows 1–2) and epithelium (rows 3–4) of the lung at 50 years and over
+against under 50.** Row 1: plasma cell clusters; predicted pathway levels; enrichment in
+IgA plasma cells; oxidative phosphorylation. Row 2: ribosome biogenesis, TNF-alpha
+signalling and communication with plasma cells. Row 3: epithelial subtypes, pathway
+levels, enrichment in ciliated cells and oxidative phosphorylation. Row 4: TNF-alpha
+signalling, hypoxia and interferon gamma. Each module has box plots of the pseudobulk
+scores beside maps of the cell scores.
+
+# From cell counts to the maps
+
+The code below made the `*_cells.rds` files and is not run here, because it needs the
+counts of single cells, which are not part of the deposit. The counts come from
+cellNexus. First, the UMAP coordinates:
+
+```{r}
+#| label: counts-to-umap
+#| eval: false
+
+# `sce`: raw counts of every quality-controlled cell of the compartment, from
+# cellNexus, with genes present in at least two thirds of the datasets. Samples
+# with fewer than 10 cells are removed.
+embed_cells <- function(sce, n_hvg, n_pcs, hvg_exclude, keep_hvg = NULL,
+                        size_factor_exclude = NULL) {
+  set.seed(42)
+  matching <- \(pattern) grepl(pattern, SummarizedExperiment::rowData(sce)$symbol)
+  for_size <- if (!is.null(size_factor_exclude)) !matching(size_factor_exclude)
+  SingleCellExperiment::sizeFactors(sce) <- scuttle::librarySizeFactors(
+    sce, subset_row = for_size
+  )
+  sce <- scuttle::logNormCounts(sce)
+  variance <- scran::modelGeneVar(sce, block = sce$dataset_id)
+  hvg <- scran::getTopHVGs(variance[!matching(hvg_exclude), ], n = n_hvg) |>
+    union(keep_hvg)
+  sce <- scater::runPCA(
+    sce, subset_row = hvg, ncomponents = n_pcs, BSPARAM = BiocSingular::RandomParam()
+  )
+  SingleCellExperiment::reducedDim(sce, "HARMONY") <- harmony::RunHarmony(
+    SingleCellExperiment::reducedDim(sce, "PCA"),
+    meta_data = as.data.frame(SummarizedExperiment::colData(sce)), vars_use = "sample_id"
+  )
+  scater::runUMAP(
+    sce, dimred = "HARMONY", name = "UMAP", BNPARAM = BiocNeighbors::AnnoyParam()
+  )
+}
+
+epithelial_sce <- embed_cells(
+  epithelial_sce, n_hvg = 500, n_pcs = 30, hvg_exclude = "^MT-|^RP[LS]|^HB[AB]"
+)
+# Plasma cells: antibody genes are clonal, so only heavy-chain constant genes and
+# JCHAIN are used. `heavy_chain_genes` holds their Ensembl identifiers.
+plasma_sce <- embed_cells(
+  plasma_sce, n_hvg = 2000, n_pcs = 50,
+  hvg_exclude = "^IG[KL]C|^IG[HKL][VJ]|^IGLL", keep_hvg = heavy_chain_genes
+)
+# Clusters with higher B cell than plasma cell markers are removed, and the UMAP of
+# the mature plasma cells is computed again on the same Harmony space.
+mature_sce <- scater::runUMAP(
+  plasma_sce[, plasma_sce$compartment == "mature_plasma"],
+  dimred = "HARMONY", name = "UMAP", BNPARAM = BiocNeighbors::AnnoyParam()
+)
+```
+
+Then the UCell score of each cell, on the genes tested in each pathway shown.
+
+```{r}
+#| label: counts-to-scores
+#| eval: false
+
+# <compartment>_cell_counts.h5: genes by cells, sparse; <compartment>_cell_metadata.csv.gz:
+# the same cells with subtype, UMAP coordinates and donor covariates.
+counts_dir <- path_processed("plasma_niche_cell_counts")
+
+save_cell_scores <- function(compartment, gsea, shown) {
+  counts <- HDF5Array::TENxMatrix(
+    file.path(counts_dir, paste0(compartment, "_cell_counts.h5")), "matrix"
+  )
+  cells <- readr::read_csv(
+    file.path(counts_dir, paste0(compartment, "_cell_metadata.csv.gz")), show_col_types = FALSE
+  )
+  stopifnot(identical(cells$cell, colnames(counts)))
+  scores <- score_cells(counts, module_gene_sets(gsea, shown), params$workers)
+  bind_cols(cells, as_tibble(scores)) |>
+    saveRDS(file.path(plasma_niche_root(), paste0(compartment, "_cells.rds")), compress = "xz")
+}
+save_cell_scores("lung_plasma", plasma_gsea, plasma_shown)
+save_cell_scores("lung_epithelial", epithelial_gsea, epithelial_shown)
+```
+
+# Results tables
+
+```{r}
+#| label: tables
+
+readr::write_csv(
+  bind_rows(
+    plasma = plasma_calls, epithelial = epithelial_calls,
+    .id = "compartment"
+  ),
+  file.path(output_dir, "plasma_niche_lung_age_enrichment.csv")
+)
+readr::write_csv(
+  map_dfr(
+    list(plasma = plasma_models, epithelial = epithelial_models),
+    \(models) map_dfr(models, \(m) m$tables$age_50, .id = "subtype"),
+    .id = "compartment"
+  ),
+  file.path(output_dir, "plasma_niche_lung_age_expression.csv")
+)
+readr::write_csv(comm_axes, file.path(output_dir, "plasma_niche_lung_age_communication.csv"))
+```
+
+```{r}
+#| label: session
+
+sessionInfo()
+```

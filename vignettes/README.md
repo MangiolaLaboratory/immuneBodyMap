@@ -69,6 +69,7 @@ Reduced mode uses:
 | [Zenodo sccomp L3 + L0 RDS](https://doi.org/10.5281/zenodo.21389127) | Full recompute of composition panels |
 | cellNexus metadata (cloud) | Auto via `get_publication_metadata()` |
 | cellNexus single-cell matrices (cloud/cache) | Plasma-niche pseudobulk generation via `get_single_cell_experiment()` |
+| Plasma niche inputs (13 files, 180 MB; Zenodo record pending) | Lung and large-intestine plasma niche figures |
 | `NEW_CELL_TYPE/_targets/` | **Exemption** — code in `targets_pipeline/`; reduced mode does not need the store |
 
 Details: `manifests/README.md` and `manifests/external_large_files.csv`.
@@ -116,6 +117,31 @@ panels show sample retention, effective library size and sparsity. Set
 `data/processed/plasma_niche/` directory. The pseudobulk outputs are inputs for
 **plasma niche transcriptomics and pathway analyses**.
 
+These compartment-level pseudobulks are not the inputs of the two plasma niche
+figures below, which use profiles of the annotated subtypes.
+
+### Plasma niche figures
+
+| Report | Figure |
+|--------|--------|
+| [`reports/plasma_niche_lung_age.qmd`](reports/plasma_niche_lung_age.qmd) | Lung, 50 years and over against under 50 |
+| [`reports/plasma_niche_intestine_sex.qmd`](reports/plasma_niche_intestine_sex.qmd) | Large intestine, males against females, 40 to 80 years |
+
+Download the 13 files of the plasma niche deposit to
+`data/zenodo_release/plasma_niche/`, or set `PLASMA_NICHE_DATA`. Then:
+
+```bash
+Rscript vignettes/scripts/render_reports.R --mode plasma-niche
+```
+
+Each report starts from raw pseudobulk counts and, for the maps, from UMAP
+coordinates and UCell scores of the cells drawn. It computes differential
+expression, enrichment, pseudobulk pathway scores and communication, and writes the
+figure as PDF with its tables to `data/processed/plasma_niche_figures/`. The files are
+described in `manifests/plasma_niche_inputs.csv` and were built by
+`scripts/export_plasma_niche_inputs.R`. The code from cell counts to UMAP coordinates
+and scores is shown in each report, not run.
+
 ---
 
 ## Path policy
@@ -138,6 +164,8 @@ where applicable, the pending Zenodo record.
 | `Fig4.qmd` | Partial (panels + intermediates; gene preds optional rebuild) |
 | `Fig5.qmd` | High for shipped panels |
 | `Fig*_supplementary_plots.qmd` | High (SI xlsx + Extended Data RDS) |
+| `plasma_niche_lung_age.qmd` | Needs the plasma niche deposit |
+| `plasma_niche_intestine_sex.qmd` | Needs the plasma niche deposit |
 | `plasma_niche_pseudobulk_qc.qmd` | Full-data workflow; requires cellNexus single-cell retrieval |
 
 Manuscript numbering: Fig1, Fig2, Fig4, Fig5 (some cache files still use
