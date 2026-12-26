@@ -1,5 +1,6 @@
 #!/usr/bin/env Rscript
 # Render manuscript reproducibility reports (reduced mode by default).
+# --mode plasma-niche renders the lung and large-intestine plasma niche figures.
 
 args <- commandArgs(trailingOnly = TRUE)
 mode <- if ("--mode" %in% args) {
@@ -30,6 +31,10 @@ reports <- c(
   "Fig4_supplementary_plots.qmd",
   "Fig5_supplementary_plots.qmd"
 )
+# These need the plasma niche deposit (manifests/plasma_niche_inputs.csv).
+if (mode == "plasma-niche") {
+  reports <- c("plasma_niche_lung_age.qmd", "plasma_niche_intestine_sex.qmd")
+}
 
 message("Mode: ", mode)
 message("Repo: ", repo)

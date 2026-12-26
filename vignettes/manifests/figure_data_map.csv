@@ -19,3 +19,5 @@ Fig5,C_sex_heatmap,data/figure_ready/fig5/Fig4_Plot__heatmap_male_vs_female.rds,
 Fig5,D_plasma_sex,data/figure_ready/fig5/Fig5_Plot__line_chart_plasma.rds,reports/Fig5.qmd,sccomp sex predictions,
 SI,source_tables,"data/source_tables/Supplementary_File_Figure_{1,2,4,5}.xlsx + Metadata_Mappings.xlsx",reports/Fig*_supplementary_plots.qmd,journal SI (exact submission names),report_inputs companions for dropped sheets
 ED,supplementary_plots,supplementary_plot_objects/*.rds,reports/Fig*_supplementary_plots.qmd,SI xlsx,
+Plasma niche lung,all,zenodo_release/plasma_niche/lung_*,reports/plasma_niche_lung_age.qmd,edgeR + GSEA + UCell + linear model,Enrichment calls from data/intermediate/plasma_niche/published_enrichment.csv.gz
+Plasma niche large intestine,all,zenodo_release/plasma_niche/intestine_*,reports/plasma_niche_intestine_sex.qmd,edgeR + GSEA + UCell + linear mixed model,Enrichment calls from data/intermediate/plasma_niche/published_enrichment.csv.gz
