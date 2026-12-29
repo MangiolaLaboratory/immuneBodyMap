@@ -1,60 +1,77 @@
+# Workstation settings, credentials and filesystem metadata
 .Rproj.user/
-.Rproj.user
+*.Rproj
 .Rhistory
 .RData
 .Ruserdata
-*.Rout
-slurm.status.*
-**/slurm-*.out
-human_cell_atlas.Rproj
-local_file.rds
-CuratedAtlasQueryR.Rproj
-split_files.makeflow
+.Renviron
+.positai
 ._*
 .DS_Store
+*.bak
+*.bak_*
+*~
+/vignettes/config/*.local.env
+/vignettes/.local_backups/
+
+# R, Quarto and HPC output
+*.Rout
+slurm.status.*
+slurm-*.out
+_targets/
+split_files.makeflow
+local_file.rds
 inst/doc
 /doc/
 /Meta/
-# --- Nature Aging vignettes: local secrets / render clutter ---
-.Renviron
-vignettes/config/paths.local.env
-vignettes/config/*.local.env
-vignettes/reports/*_files/
-vignettes/reports/*.html
-vignettes/reports/*.pdf
-vignettes/*.html
-vignettes/**/.Rhistory
-vignettes/**/.RData
-vignettes/rebuttal_analyse/.Rlibs_seurat/
-vignettes/reports/sccomp_L3_v12_vs_v13_param_compare*
-# Extended Data PNG previews (regenerate from RDS on render)
-vignettes/supplementary_plot_objects/*.png
-# Large companion inputs downloaded after Zenodo mint (not in git)
-vignettes/data/zenodo_release/
-vignettes/data/processed/
-vignettes/data/example/
-vignettes/data/processed/**
-vignettes/data/**/*.parquet
-vignettes/data/**/cellNexus_cache/
-# Large intermediate analysis outputs (regenerate from scripts)
-vignettes/data/intermediate/
-# Internal packaging records (kept locally; not needed to reproduce)
-vignettes/manifests/CHANGELOG.md
-vignettes/manifests/VALIDATION.md
-vignettes/manifests/ZENODO_REAUDIT.md
-vignettes/manifests/file_manifest.csv
-# Author-only SI rebuild jobs (outputs already shipped under data/source_tables/)
-vignettes/R/build_supplementary_workbooks.R
-vignettes/R/build_panel_supplementary_workbooks.R
-vignettes/R/build_master_supplementary_workbook.R
-vignettes/R/export_supplementary_tables.R
-vignettes/R/export_metadata_mappings.R
-vignettes/supplementary_plot_objects/*.R
-vignettes/reports/rebuild_fig5_proportion_scales.R
-# Local SI sync backups (not for GitHub)
-vignettes/data/source_tables/_pre_sync_*/
-immuneHealthyBodyMap.Rproj
+.quarto/
+_freeze/
+/vignettes/*.html
+/vignettes/reports/*_files/
+/vignettes/reports/*_cache/
+/vignettes/reports/figure_pdf/
+/vignettes/reports/*.html
+/vignettes/reports/*.pdf
+/vignettes/reports/*.knit.md
+/vignettes/reports/*.rmarkdown
+/vignettes/reports/sccomp_L3_v12_vs_v13_param_compare*
+/vignettes/reports/rebuild_fig5_proportion_scales.R
 
-# Internal scripts for audit
-vignettes/scripts/audit_study_cell_count.R
-vignettes/scripts/audit_study_cell_count_from_checkpoint.R
+# Local manuscript material and previous submissions
+/data/
+/report/
+/plot_rds/
+/resubmission_supplementary_data/
+/resubmission_supplementary_files/
+/supplementary_files/
+/vignettes/reports_original_submission/
+/vignettes/reports_revised/
+/vignettes/rebuttal_analyse/
+/vignettes/rebuttal/
+/vignettes/supplementary_plot_objects/
+
+# External downloads and derived data. Keep the reference CSV under source_tables.
+/vignettes/data/zenodo_release/
+/vignettes/data/processed/
+/vignettes/data/intermediate/
+/vignettes/data/figure_ready/
+/vignettes/data/example/
+/vignettes/data/**/*.parquet
+/vignettes/data/**/cellNexus_cache/
+/vignettes/data/source_tables/*.xlsx
+/vignettes/data/source_tables/_pre_sync_*/
+/vignettes/data/source_tables/fig2_rebuttal*/
+
+# Author-side preparation and audit records
+/vignettes/manifests/CHANGELOG.md
+/vignettes/manifests/VALIDATION.md
+/vignettes/manifests/ZENODO_REAUDIT.md
+/vignettes/manifests/file_manifest.csv
+/vignettes/manifests/render_results.csv
+/vignettes/R/build_supplementary_workbooks.R
+/vignettes/R/build_panel_supplementary_workbooks.R
+/vignettes/R/build_master_supplementary_workbook.R
+/vignettes/R/export_supplementary_tables.R
+/vignettes/R/export_metadata_mappings.R
+/vignettes/scripts/audit_study_cell_count.R
+/vignettes/scripts/audit_study_cell_count_from_checkpoint.R

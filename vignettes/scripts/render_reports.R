@@ -1,16 +1,17 @@
 #!/usr/bin/env Rscript
-# Render manuscript reproducibility reports (reduced mode by default).
+# Render the seven manuscript figure reports.
 
 args <- commandArgs(trailingOnly = TRUE)
 mode <- if ("--mode" %in% args) {
   args[which(args == "--mode")[1] + 1]
 } else {
-  "reduced"
+  "figures"
 }
 
 repo <- Sys.getenv("IMMUNE_HEALTHY_BODY_MAP_ROOT", unset = "")
 if (!nzchar(repo)) {
-  repo <- normalizePath(file.path("..", ".."), mustWork = FALSE)
+  script <- sub("^--file=", "", grep("^--file=", commandArgs(), value = TRUE)[1])
+  repo <- normalizePath(file.path(dirname(normalizePath(script)), "..", ".."))
 }
 Sys.setenv(IMMUNE_HEALTHY_BODY_MAP_ROOT = repo)
 Sys.setenv(
@@ -26,11 +27,16 @@ reports <- c(
   "Fig2.qmd",
   "Fig4.qmd",
   "Fig5.qmd",
-  "Fig2_supplementary_plots.qmd",
-  "Fig4_supplementary_plots.qmd",
-  "Fig5_supplementary_plots.qmd"
+  "Fig2_supplementary.qmd",
+  "Fig4_supplementary.qmd",
+  "Fig5_supplementary.qmd"
 )
 
+if (identical(mode, "reduced")) {
+  message("The revised reports use the analysis inputs listed in vignettes/README.md.")
+} else if (!identical(mode, "figures")) {
+  stop("Unknown report mode. See vignettes/README.md.", call. = FALSE)
+}
 message("Mode: ", mode)
 message("Repo: ", repo)
 message("Data: ", Sys.getenv("IMMUNE_HEALTHY_BODY_MAP_DATA"))
@@ -49,7 +55,7 @@ results <- lapply(reports, function(f) {
   err <- NULL
   tryCatch({
     quarto::quarto_render(path, as_job = FALSE)
-    ok <<- TRUE
+    ok <- TRUE
   }, error = function(e) {
     err <<- conditionMessage(e)
     message("FAILED: ", err)
@@ -62,13 +68,5 @@ print(tab)
 out <- file.path(repo, "vignettes", "manifests", "render_results.csv")
 utils::write.csv(tab, out, row.names = FALSE)
 message("Wrote ", out)
-
-if (mode == "reduced") {
-  message(
-    "\nReduced mode: failures due to missing Zenodo/large files are expected\n",
-    "until caches cover every chunk. Supplementary plot qmds should succeed\n",
-    "if source_tables Excel files are present.\n"
-  )
-}
 
 quit(save = "no", status = if (all(tab$ok)) 0L else 1L)

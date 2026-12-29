@@ -1,23 +1,40 @@
-# External inputs for reproduction
+# Data and model inventory
 
-Small figure panels, SI workbooks, and code live on GitHub under `vignettes/`.
-Large analysis objects are **not** in git. Use this folder to see what else is required.
+[Analysis setup](../README.md) · [Reports](../reports/README.md)
 
-These resources support *A multi-tissue immune map across 4,240 single-cell
-donors resolves asynchronous immune ageing* (target journal: *Nature Aging*).
+## Revised sccomp models
 
-| Resource | How to obtain | Env override |
-|----------|---------------|--------------|
-| `pseudobulk_se.h5ad` | [Zenodo 10.5281/zenodo.15798373](https://doi.org/10.5281/zenodo.15798373) (md5 `88c71c0fd1d6ce2fe15eccdd7b36110f`, ~10 GB) | `PSEUDOBULK_H5AD` |
-| sccomp L3 + L0 estimate RDS | [Zenodo 10.5281/zenodo.21389127](https://doi.org/10.5281/zenodo.21389127) | `SCCOMP_ESTIMATES_DIR` |
-| cellNexus metadata 1.0.12 | Public URL via `get_publication_metadata()` in `R/paths.R` | optional `CELLNEXUS_METADATA` |
-| `NEW_CELL_TYPE/_targets/` | **Not deposited** (exemption). Rebuild with `targets_pipeline/` from pseudobulk, or use shipped panel RDS for reduced mode | `NEW_CELL_TYPE_ROOT` |
+Download both L3 models from [Zenodo 25674020](https://doi.org/10.5281/zenodo.25674020).
+Set `SCCOMP_ESTIMATES_DIR` to the folder containing both files.
+The deposit also includes `model_manifest.tsv`.
 
-The plasma-niche input workflow is documented in
-[`../reports/plasma_niche_pseudobulk_qc.qmd`](../reports/plasma_niche_pseudobulk_qc.qmd).
-It retrieves the selected cellNexus cells and writes six local, gitignored
-pseudobulk objects plus QC summaries. These derived objects support plasma niche
-transcriptomics and pathway analyses and can be regenerated from the report.
+| Use | File | MD5 |
+| --- | --- | --- |
+| Body-wide random effects | `estimates_age_decade___L3___disease_FALSE___immune_only_TRUE.rds` | `fc7f2828eee539de8094502d840dc7ac` |
+| Tissue-specific interactions | `estimates_age_decade_interaction___L3___disease_FALSE___immune_only_TRUE.rds` | `e3fe43e4deaa381483cb31d4eabbe17e` |
 
-See also `external_large_files.csv` (deposit decisions) and `dataset_manifest.csv`.
-Figure → data map: `figure_data_map.csv`.
+The [earlier L3 and L0 release](https://doi.org/10.5281/zenodo.21389127)
+belongs with the [pre-revision reports](https://github.com/MangiolaLaboratory/immuneBodyMap/tree/f1ffa11b5a156dcdf1f48c9f46bf86b91bb40094/vignettes/reports).
+The L3 random-effect filename also occurs in that release with different contents.
+Check the MD5 before using a previously downloaded file.
+
+## Expression and reference data
+
+| Resource | Source | Configuration |
+| --- | --- | --- |
+| Harmonised pseudobulk | [Zenodo 15798373](https://doi.org/10.5281/zenodo.15798373), `pseudobulk_se.h5ad`, MD5 `88c71c0fd1d6ce2fe15eccdd7b36110f` | `PSEUDOBULK_H5AD` |
+| Donor identifiers and ages | Public cellNexus metadata for `hca_2024` and `hca_2025` | [Donor mapping](../reports/R/representation_masking.R) |
+| Single-cell data for plasma niche QC | cellNexus metadata and count matrices | `CELLNEXUS_CACHE_DIR` |
+| Disease grouping | [Reference CSV](../data/source_tables/disease_data_grouped_further.csv) | [Table notes](../data/source_tables/README.md) |
+| Gene-expression fits | [HPC targets pipeline](../targets_pipeline/README.md) | `NEW_CELL_TYPE_ROOT` or `BRMS_MODEL_ROOT` |
+| Clock features | [scImmuAging candidate genes](https://github.com/CiiM-Bioinformatics-group/scImmuAging/blob/112f8fab10c72aec6e7a7d83762a40117a1e6e24/data/all_model_inputfeatures.RDS) | Reference for BootstrapCell preparation |
+| B-lineage gene sets | MSigDB 2026.1.Hs collections C2 and C5, with human gene annotations | `msigdbr` and `org.Hs.eg.db` |
+
+The [analysis guide](../README.md) describes the prepared inputs still needed
+for Figure 4. Model stores, clock assays and predictions are local analysis products.
+
+## Machine-readable inventories
+
+- [Dataset manifest](dataset_manifest.csv) lists sources and their roles.
+- [Large files](external_large_files.csv) lists versions, sizes and local settings.
+- [Figure data map](figure_data_map.csv) connects each analysis to its report.

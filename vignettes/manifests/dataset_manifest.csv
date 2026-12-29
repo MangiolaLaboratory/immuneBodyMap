@@ -1,7 +1,13 @@
 dataset_id,access,how_to_obtain,used_by,notes
-cellNexus_metadata_1.0.12,public,cellNexus::get_metadata_url("metadata.1.0.12.parquet") via R/paths.R get_publication_metadata(),Fig2–Fig5 cohort filters,No Zenodo copy
-pseudobulk_se.h5ad,public_zenodo,https://doi.org/10.5281/zenodo.15798373 (or PSEUDOBULK_H5AD),targets_pipeline / Fig1–2 full recompute,md5 88c71c0fd1d6ce2fe15eccdd7b36110f; ~10 GB
-sccomp_estimates_L3_L0,public_zenodo,https://doi.org/10.5281/zenodo.21389127 (or SCCOMP_ESTIMATES_DIR),Fig2/4/5 full recompute,Primary checkpoint (separate from pseudobulk record)
-scImmuAging_features,public_package,install scImmuAging; system.file(... all_model_inputfeatures.RDS),Fig4 age-clock panel,Package data
-NEW_CELL_TYPE_targets,exemption,vignettes/targets_pipeline/ from PSEUDOBULK_H5AD; or NEW_CELL_TYPE_ROOT mirror,Fig1 adjust / Fig4 gene preds,Store not deposited
-plasma_niche_qc_pseudobulk,derived_local,vignettes/reports/plasma_niche_pseudobulk_qc.qmd from cellNexus single-cell data,Plasma niche transcriptomics and pathway analyses,"Integrated Seurat object and six separate respiratory-system/large-intestine × plasma/stromal/epithelial pseudobulk RDS objects; generated under data/processed/plasma_niche and not stored in Git"
+pseudobulk_se.h5ad,public_zenodo,https://doi.org/10.5281/zenodo.15798373,Fig1 and gene modelling,Set PSEUDOBULK_H5AD
+sccomp_L3_random,public_zenodo,https://doi.org/10.5281/zenodo.25674020,Fig2 Fig4 Fig5,Body-wide fit with tissue random effects
+sccomp_L3_interaction,public_zenodo,https://doi.org/10.5281/zenodo.25674020,Fig2 Fig4 Fig5,Tissue-specific interaction fit
+cellNexus_donors,public,cellNexus::get_metadata_url for hca_2024 and hca_2025,Fig2 Fig4 Fig5,Donor identifiers and ages
+cellNexus_metadata_1.0.12,public,R/paths.R get_publication_metadata(),Stomach age coverage and plasma niche QC,Separate from donor metadata
+disease_grouping,repository,data/source_tables/disease_data_grouped_further.csv,Covariate definitions,Disease classification reference
+NEW_CELL_TYPE_targets,local_hpc,targets_pipeline/ with PSEUDOBULK_H5AD,Fig1 and Fig4,Per-cell-type brms stores
+gene_predictions,derived_local,reports/R/fig4_inputs.R,Fig4A and Fig4D,Separate stomach predictions required
+scImmuAging_features,public_reference,https://github.com/CiiM-Bioinformatics-group/scImmuAging/blob/112f8fab10c72aec6e7a7d83762a40117a1e6e24/data/all_model_inputfeatures.RDS,Clock preparation,Candidate genes for five lineages
+BootstrapCell,derived_local,data/processed/fig4ef_pseudobulk_bootstrapcell/,Fig4E Fig4F and S18-S20,Prepared assays and observation metadata required
+MSigDB,public_reference,msigdbr and org.Hs.eg.db,Fig4C supplementary,2026.1.Hs C2 and C5
+plasma_niche_qc_pseudobulk,derived_local,reports/plasma_niche_pseudobulk_qc.qmd from cellNexus single-cell data,Plasma niche QC,Six compartment-level pseudobulks and an integrated Seurat object

@@ -3,13 +3,20 @@
 # from NEW_CELL_TYPE brms targets stores.
 #
 # Primary inputs:
-#   - NEW_CELL_TYPE_ROOT  : directory of V*_celltype/_targets stores (exemption)
-#   - gene_hyp_df         : small gene-hypothesis table (shipped under
+#   - NEW_CELL_TYPE_ROOT  : directory of V*_celltype/_targets stores
+#   - gene_hyp_df         : local gene-hypothesis table (expected under
 #                           vignettes/data/intermediate/fig4/new_gene_hyp_df.rds)
 #
+# Options:
+#   - FIG4_PRED_HEALTHY_META=TRUE : predict on the covariate grid (decade, sex,
+#                           ethnicity, tissue) of healthy samples only, as used by
+#                           vignettes/reports/Fig4.qmd
+#   - FIG4_PRED_SEED      : seed for the posterior prediction draws (default 42)
+#   - FIG4_PRED_WORKERS   : parallel workers (default 4)
+#
 # Outputs (under NEW_PRED_DIR, default vignettes/data/intermediate/fig4):
-#   - pred_fixed.rds
-#   - pred_total.rds
+#   - pred_fixed.rds, pred_total.rds
+#   - pred_fixed_healthy_meta.rds, pred_total_healthy_meta.rds (healthy grid)
 #
 # Stomach / missing-tissue extensions remain under AGE_CLOCK_ARCHIVE:
 #   TAR_stomach/stomach_pseudobulk_data.R
@@ -112,6 +119,15 @@ get_brms_tar <- function(cell_type, gene_id, base_path = new_cell_type_root) {
 }
 
 n_workers <- as.integer(Sys.getenv("FIG4_PRED_WORKERS", unset = "4"))
+pred_seed <- as.integer(Sys.getenv("FIG4_PRED_SEED", unset = "42"))
+healthy_meta <- as.logical(Sys.getenv("FIG4_PRED_HEALTHY_META", unset = "FALSE"))
+out_suffix <- if (healthy_meta) "_healthy_meta" else ""
+
+# With the healthy grid, decades (and tissues) observed only in diseased samples
+# are not predicted.
+prediction_grid <- function(data) {
+  if (healthy_meta) dplyr::filter(data, disease_groups_altered == "Normal") else data
+}
 
 # --- fixed effects -----------------------------------------------------------
 short_list_fixed <- gene_hyp_df %>%
@@ -127,13 +143,16 @@ short_list_fixed <- gene_hyp_df %>%
   dplyr::slice_head(n = 10) %>%
   dplyr::ungroup()
 
-message("Building pred_fixed.rds (", nrow(short_list_fixed), " gene/cell-type rows)...")
+fixed_file <- paste0("pred_fixed", out_suffix, ".rds")
+message("Building ", fixed_file, " (", nrow(short_list_fixed), " gene/cell-type rows)...")
 future::plan(future::multisession, workers = n_workers)
+set.seed(pred_seed)
 pred_fixed <- short_list_fixed %>%
   furrr::future_pmap_dfr(~ {
     get_brms_tar(cell_type = ..1, gene_id = ..2) %>%
       dplyr::mutate(pred_df = purrr::map(brms_fit, ~ {
         newdf <- .x$data %>%
+          prediction_grid() |>
           dplyr::distinct(age_decade, sex, ethnicity_groups) |>
           dplyr::arrange(age_decade) %>%
           dplyr::mutate(
@@ -161,8 +180,8 @@ pred_fixed <- short_list_fixed %>%
       dplyr::select(-brms_fit)
   }, .progress = TRUE, .options = furrr::furrr_options(seed = TRUE))
 
-saveRDS(pred_fixed, file.path(out_dir, "pred_fixed.rds"))
-message("Wrote ", file.path(out_dir, "pred_fixed.rds"))
+saveRDS(pred_fixed, file.path(out_dir, fixed_file))
+message("Wrote ", file.path(out_dir, fixed_file))
 
 # --- total (tissue) effects --------------------------------------------------
 short_list_total <- gene_hyp_df %>%
@@ -178,12 +197,15 @@ short_list_total <- gene_hyp_df %>%
   dplyr::slice_head(n = 10) %>%
   dplyr::ungroup()
 
-message("Building pred_total.rds (", nrow(short_list_total), " rows)...")
+total_file <- paste0("pred_total", out_suffix, ".rds")
+message("Building ", total_file, " (", nrow(short_list_total), " rows)...")
+set.seed(pred_seed)
 pred_total <- short_list_total %>%
   furrr::future_pmap_dfr(~ {
     get_brms_tar(cell_type = ..2, gene_id = ..3) %>%
       dplyr::mutate(pred_df = purrr::map(brms_fit, ~ {
         newdf <- .x$data %>%
+          prediction_grid() |>
           dplyr::distinct(age_decade, tissue_groups, sex, ethnicity_groups) |>
           dplyr::arrange(age_decade) %>%
           dplyr::mutate(
@@ -211,8 +233,8 @@ pred_total <- short_list_total %>%
       dplyr::select(-brms_fit)
   }, .progress = TRUE, .options = furrr::furrr_options(seed = TRUE))
 
-saveRDS(pred_total, file.path(out_dir, "pred_total.rds"))
-message("Wrote ", file.path(out_dir, "pred_total.rds"))
+saveRDS(pred_total, file.path(out_dir, total_file))
+message("Wrote ", file.path(out_dir, total_file))
 message(
   "Done. For stomach / missing-tissue extensions see ",
   "vignettes/scripts/rebuild_fig4_gene_predictions.md"

@@ -1,0 +1,530 @@
+---
+title: "Supplementary Figure S21 — significant Figure 5 sex trajectories"
+subtitle: "Expansions of Panels D and F; all FDR < 0.05 pairs, sorted by tissue"
+date: today
+date-format: "DD MMM YYYY"
+title-block-banner: true
+author:
+  - name: Chen Zhan
+    orcid: 0000-0002-4794-8339
+    email: chen.zhan@adelaide.edu.au
+    affiliation:
+      - id: sgc
+        name: SAiGENCI, The University of Adelaide
+params:
+  seed: 42
+  fig_width_mm: 180
+  fig_height_mm: 200
+  facet_ncol: 8
+  pairs_per_page: 48
+  fdr_cutoff: 0.05
+  pdf_dir: figure_pdf
+format:
+  html:
+    theme: minty
+    df-print: paged
+    code-line-numbers: true
+    embed-resources: true
+    code-fold: true
+    code-fold-default: true
+    toc: true
+    toc-location: left
+    toc-title: "Menu"
+knitr:
+  opts_chunk:
+    message: false
+    warning: false
+comments:
+  hypothesis:
+    theme: clean
+editor: source
+abstract: |
+  Supplementary expansions of Figure 5 panels D and F. Main-figure panels show
+  the top-12 tissue × cell-type pairs by FDR. Here every display-roster pair
+  with FDR < 0.05 is shown (cytotoxic excluded), sorted by displayed tissue name
+  and then FDR. A combined figure stacks the Panel D expansion as panel A and
+  the Panel F expansion as panel B. Illustrator-friendly PDFs are written under
+  `figure_pdf/` at Nature Aging maximum size (180 x 200 mm).
+---
+
+```{r}
+#| label: setup
+#| include: false
+.path_file <- c(file.path("..", "R", "paths.R"), file.path("vignettes", "R", "paths.R"))
+.path_file <- .path_file[file.exists(.path_file)][1]
+if (is.na(.path_file)) stop("Cannot find vignettes/R/paths.R; render from vignettes/reports/.")
+source(.path_file)
+source("R/publication_helpers.R")
+source("R/fig5_contrasts.R")
+source("R/fig5_si_inputs.R")
+
+age_tag <- paste0("E", paste(AGE_GROUPS_V2$earlier, collapse = ""), "_L", paste(AGE_GROUPS_V2$later, collapse = ""))
+mid_tag <- "D345678"
+earlier_decades <- AGE_GROUPS_V2$earlier
+later_decades <- AGE_GROUPS_V2$later
+reference_decade <- AGE_GROUPS_V2$reference
+midlife_decades <- 3:8
+valid_decades <- 1:10
+stopifnot(identical(as.integer(earlier_decades), 1:5),
+          identical(as.integer(later_decades), 6:10),
+          identical(as.integer(reference_decade), 5L))
+
+report_seed <- 42L
+model_interaction <- path_sccomp_model("estimates_age_decade_interaction___L3___disease_FALSE___immune_only_TRUE.rds")
+model_random_effect <- path_sccomp_model("estimates_age_decade___L3___disease_FALSE___immune_only_TRUE.rds")
+cache_dir <- path_intermediate("fig5_major_revision", "model_cache")
+fig_dir <- path_figure_ready("fig5_major_revision")
+source_dir <- file.path(fig_dir, "source_data")
+pdf_dir <- path_report_pdf_dir("figure_pdf")
+dir.create(pdf_dir, recursive = TRUE, showWarnings = FALSE)
+dir.create(cache_dir, recursive = TRUE, showWarnings = FALSE)
+use_publication_sccomp(file.path(cache_dir, "sccomp_model_cache"), file.path(cache_dir, "stan_output"))
+
+suppressPackageStartupMessages({
+  library(ggplot2); library(patchwork); library(ggh4x); library(knitr); library(tidyr)
+})
+theme_set(theme_multipanel)
+kbl <- function(x, digits = 3, ...) knitr::kable(x, digits = digits, ...)
+n_of <- function(x) format(x, big.mark = ",")
+
+w_mm <- as.numeric(180)
+h_mm <- as.numeric(200)
+facet_ncol <- as.integer(8)
+pairs_per_page <- as.integer(48)
+fdr_cutoff <- as.numeric(0.05)
+stopifnot(w_mm <= 180, h_mm <= 200, facet_ncol >= 1L, pairs_per_page >= 1L,
+          is.finite(fdr_cutoff), fdr_cutoff > 0, fdr_cutoff < 1)
+
+colmap_sex <- c("female" = "#AF8DC3", "male" = "#7FBF7B")
+F5_SEXES <- c("female", "male")
+
+# Display-only decade axis (same as Fig5 E/F).
+decade_merge_from <- 9L
+decade_display_bin <- function(decade, merge_from = decade_merge_from) {
+  d <- as.integer(decade)
+  ifelse(d >= merge_from, paste0(merge_from, "+"), as.character(d))
+}
+decade_display_x <- function(decade, merge_from = decade_merge_from) {
+  d <- as.integer(decade)
+  ifelse(d >= merge_from, as.numeric(merge_from), as.numeric(d))
+}
+decade_x_breaks <- seq_len(decade_merge_from)
+decade_x_labels <- c(as.character(seq_len(decade_merge_from - 1L)), paste0(decade_merge_from, "+"))
+age50_boundary <- max(earlier_decades) + 0.5
+
+si_inputs <- ensure_fig5_si_inputs(
+  cache_dir, fig_dir, model_interaction, model_random_effect, seed = report_seed
+)
+pred_rds <- si_inputs$pred_rds
+
+# Multipage Illustrator PDF (one print per page).
+save_illustrator_pdf_pages <- function(plots, path, width_mm, height_mm,
+                                       family = ILLUSTRATOR_PDF_FAMILY) {
+  stopifnot(length(path) == 1L, nzchar(path), length(plots) >= 1L)
+  dir.create(dirname(path), recursive = TRUE, showWarnings = FALSE)
+  grDevices::pdf(
+    path,
+    width = width_mm / 25.4,
+    height = height_mm / 25.4,
+    useDingbats = FALSE,
+    useKerning = TRUE,
+    family = family,
+    onefile = TRUE
+  )
+  on.exit(invisible(grDevices::dev.off()), add = TRUE)
+  for (p in plots) print(p)
+  invisible(normalizePath(path, winslash = "/", mustWork = TRUE))
+}
+
+save_png_pages <- function(plots, stem, width_mm, height_mm, dpi = 300) {
+  stopifnot(length(plots) >= 1L, nzchar(stem))
+  dir.create(dirname(stem), recursive = TRUE, showWarnings = FALSE)
+  paths <- vapply(seq_along(plots), function(i) {
+    if (length(plots) == 1L) paste0(stem, ".png") else sprintf("%s_page%d.png", stem, i)
+  }, character(1))
+  for (i in seq_along(plots)) {
+    ragg::agg_png(paths[[i]], width = width_mm, height = height_mm, units = "mm", res = dpi)
+    print(plots[[i]])
+    grDevices::dev.off()
+  }
+  invisible(normalizePath(paths, winslash = "/", mustWork = TRUE))
+}
+
+# Remove superseded Fig5 E/F SI artwork (all-tissue and previous 4-column grids).
+old_fig5_si <- list.files(
+  pdf_dir,
+  pattern = "^(\\._)?Supplementary_Figure_S[89]_Fig5[EF]_",
+  full.names = TRUE
+)
+if (length(old_fig5_si)) unlink(old_fig5_si)
+
+pdf_s8 <- file.path(pdf_dir, "Supplementary_Figure_S21A_Fig5D_significant_tissue_cell_sex_trajectories.pdf")
+pdf_s9 <- file.path(pdf_dir, "Supplementary_Figure_S21B_Fig5F_significant_tissue_cell_sex_trajectories.pdf")
+png_s8_stem <- file.path(pdf_dir, "Supplementary_Figure_S21A_Fig5D_significant_tissue_cell_sex_trajectories")
+png_s9_stem <- file.path(pdf_dir, "Supplementary_Figure_S21B_Fig5F_significant_tissue_cell_sex_trajectories")
+pdf_s8s9 <- file.path(pdf_dir, "Supplementary_Figure_S21_Fig5DF_significant_tissue_cell_sex_trajectories.pdf")
+png_s8s9_stem <- file.path(pdf_dir, "Supplementary_Figure_S21_Fig5DF_significant_tissue_cell_sex_trajectories")
+```
+
+::: {.callout-note}
+## Inputs
+
+* **Predictions:** local Figure 5 prediction cache, recomputed from the interaction model when absent
+* **Heatmap effects and tissue roster:** recomputed from the fitted models when the local source tables are absent
+* **PDF / PNG output:** `figure_pdf/` (Illustrator-friendly PDF; 300 dpi PNG; max `r w_mm` x `r h_mm` mm)
+
+| SI figure | Main panel | Content |
+|---|---|---|
+| S21A | Fig. 5d | All FDR < `r fdr_cutoff` tissue × cell-type pairs from Panel C; sorted by tissue |
+| S21B | Fig. 5f | All FDR < `r fdr_cutoff` tissue × cell-type pairs from Panel E; sorted by tissue |
+| S21 | Fig. 5d and 5f | Combined page: S21A as panel A and S21B as panel B |
+:::
+
+# Data
+
+Predictions, heatmap effects and the display roster are loaded from the local
+Figure 5 cache, or recomputed from the fitted sccomp models when that cache is absent.
+
+```{r}
+#| label: load-data
+fig5_tissues <- si_inputs$fig5_tissues
+stopifnot(length(fig5_tissues) == 15L, !anyDuplicated(fig5_tissues))
+
+heat_C2 <- si_inputs$heat_C2
+heat_C3 <- si_inputs$heat_C3
+stopifnot(all(c("tissue", "L3", "effect", "FDR") %in% names(heat_C2)))
+stopifnot(all(c("tissue", "L3", "effect", "FDR") %in% names(heat_C3)))
+
+pred_all <- si_inputs$pred_all |>
+  as_tibble() |>
+  filter(
+    decade %in% valid_decades,
+    sex %in% F5_SEXES,
+    tissue_groups %in% fig5_tissues,
+    L3 != "cytotoxic"
+  ) |>
+  mutate(
+    tissue_short = short_tissue(tissue_groups),
+    cell_short = short_cell(L3)
+  )
+stopifnot(nrow(pred_all) > 0L, setequal(unique(pred_all$tissue_groups), fig5_tissues))
+```
+
+Display roster: **`r length(fig5_tissues)`** tissues. Decade axis pools ≥9 as `9+` (display only). Significance is FDR < **`r fdr_cutoff`**.
+
+# Plot helpers (Fig5 E/F style)
+
+```{r}
+#| label: plot-helpers
+#| include: false
+f5_strip_fdr <- function(x) {
+  dplyr::case_when(
+    is.na(x) ~ "FDRNA",
+    x < 0.001 ~ "FDR<0.001",
+    TRUE ~ sprintf("FDR=%s", formatC(x, format = "f", digits = 3))
+  )
+}
+
+# Wrap long cell abbreviations so 8-column strips stay inside each facet.
+f5_cell_strip <- function(L3) {
+  s <- short_cell(L3)
+  ifelse(nchar(s) > 12L, sub(" ([^ ]+)$", "\n\\1", s), s)
+}
+
+# Significant tissue x cell pairs; sorted by displayed tissue name, then FDR.
+# Three-line strips keep tissue, cell and FDR readable at 8 columns.
+f5_sig_pairs <- function(heat_df, tissues, cutoff = fdr_cutoff) {
+  heat_df |>
+    filter(
+      tissue != "body", tissue %in% tissues, L3 != "cytotoxic",
+      is.finite(FDR), FDR < cutoff
+    ) |>
+    mutate(
+      tissue_short = short_tissue(tissue),
+      cell_short = short_cell(L3),
+      label = sprintf("%s\n%s\n(%s)", tissue_short, f5_cell_strip(L3), f5_strip_fdr(FDR))
+    ) |>
+    arrange(tissue_short, FDR, desc(abs(effect))) |>
+    mutate(label = factor(label, unique(label)))
+}
+
+f5_traj_from_pairs <- function(sel) {
+  pred_all |>
+    inner_join(
+      sel |> transmute(tissue_groups = tissue, L3, label, FDR_sel = FDR),
+      by = c("tissue_groups", "L3")
+    ) |>
+    mutate(
+      decade = as.integer(decade),
+      decade_x = decade_display_x(decade),
+      decade_lab = decade_display_bin(decade),
+      label = factor(label, levels(sel$label))
+    ) |>
+    group_by(tissue_groups, L3, sex, label, decade_x, decade_lab) |>
+    summarise(
+      proportion_mean = mean(proportion_mean),
+      proportion_lower = mean(proportion_lower),
+      proportion_upper = mean(proportion_upper),
+      n_samples = sum(n_samples),
+      .groups = "drop"
+    )
+}
+
+# Same geom / scales / theme as Fig5.qmd f5_plot_traj.
+# square = FALSE lets the combined A/B page use the full 180 mm width while
+# fitting both grids on the 200 mm height.
+f5_plot_traj <- function(df, facet, ncol = facet_ncol, free = "free_y", square = TRUE) {
+  ggplot(df, aes(decade_x, proportion_mean, colour = sex, fill = sex, group = sex)) +
+    geom_vline(xintercept = age50_boundary, linewidth = 0.2, linetype = "dashed", colour = "grey40") +
+    geom_ribbon(aes(ymin = proportion_lower, ymax = proportion_upper), colour = NA, alpha = 0.1) +
+    geom_line(linewidth = 0.25) +
+    scale_colour_manual(
+      values = colmap_sex, aesthetics = c("colour", "fill"), name = NULL,
+      labels = c(female = "Female", male = "Male"),
+      guide = guide_legend(override.aes = list(alpha = 1))
+    ) +
+    scale_x_continuous(breaks = decade_x_breaks, labels = decade_x_labels) +
+    scale_y_continuous(
+      trans = asin_sqrt_trans, limits = c(0, NA), labels = drop_lead_zero,
+      expand = expansion(mult = c(0, 0.05))
+    ) +
+    labs(x = "Age decade", y = "Predicted proportion") +
+    theme(
+      legend.key.size = unit(2, "mm"),
+      aspect.ratio = if (isTRUE(square)) 1 else NULL,
+      strip.text = element_text(size = 5.2, lineheight = 0.82,
+                                margin = margin(t = 0, b = 0, unit = "pt")),
+      strip.text.x = element_text(size = 5.2, lineheight = 0.82,
+                                  margin = margin(t = 0, b = 0, unit = "pt")),
+      strip.text.x.top = element_text(size = 5.2, lineheight = 0.82,
+                                      margin = margin(t = 0, b = 0, unit = "pt")),
+      strip.background = element_blank(),
+      panel.spacing.x = unit(2, "pt"),
+      panel.spacing.y = unit(2, "pt"),
+      axis.title = element_text(size = 5.5),
+      axis.title.y = element_text(size = 5.5, margin = margin(r = 0, unit = "pt")),
+      axis.title.x = element_text(size = 5.5, margin = margin(t = 0, unit = "pt")),
+      axis.text = element_text(size = 4.5, angle = 0),
+      axis.text.y = element_text(size = 4.5, angle = 0, hjust = 1, vjust = 0.5,
+                                 margin = margin(r = 0, unit = "pt")),
+      axis.text.x = element_text(size = 4.5, angle = 0, hjust = 0.5, vjust = 0.5,
+                                 margin = margin(t = 0, unit = "pt")),
+      axis.line.x.bottom = element_line(linewidth = 0.2, colour = "black"),
+      axis.line.y.left = element_line(linewidth = 0.2, colour = "black"),
+      axis.ticks.x.bottom = element_line(linewidth = 0.2, colour = "black"),
+      axis.ticks.y.left = element_line(linewidth = 0.2, colour = "black"),
+      axis.ticks.length.x.bottom = unit(2.5, "pt"),
+      axis.ticks.length.y.left = unit(2.5, "pt"),
+      plot.margin = margin(0, 0, 0, 0, "pt")
+    ) +
+    (if (!is.null(facet)) {
+      facet_wrap2(facet, ncol = ncol, scales = free, axes = "y",
+                  strip = strip_vanilla(clip = "on"))
+    } else {
+      NULL
+    }) +
+    (if (isTRUE(square)) {
+      ggh4x::force_panelsizes(rows = unit(1, "null"), cols = unit(1, "null"), respect = TRUE)
+    } else {
+      NULL
+    })
+}
+
+# Shared sex legend band (one per page), as in the previous Fig5 SI layout.
+f5_sex_legend <- function() {
+  ggplot(tibble(sex = factor(F5_SEXES, F5_SEXES)), aes(1, 1, colour = sex)) +
+    geom_point(size = 2, alpha = 0) +
+    scale_colour_manual(
+      values = colmap_sex, name = NULL,
+      labels = c(female = "Female", male = "Male")
+    ) +
+    guides(colour = guide_legend(nrow = 1, override.aes = list(size = 2, alpha = 1))) +
+    theme_void() +
+    theme(
+      legend.position = "bottom",
+      legend.text = element_text(size = 6),
+      legend.key.size = unit(3, "mm"),
+      plot.margin = margin(0, 0, 0, 0)
+    )
+}
+
+f5_build_pages <- function(heat_df) {
+  pairs <- f5_sig_pairs(heat_df, fig5_tissues)
+  stopifnot(nrow(pairs) > 0L)
+  n_pages <- as.integer(ceiling(nrow(pairs) / pairs_per_page))
+  tags <- LETTERS[seq_len(n_pages)]
+  pages <- lapply(seq_len(n_pages), function(i) {
+    ix <- ((i - 1L) * pairs_per_page + 1L):min(i * pairs_per_page, nrow(pairs))
+    sel <- pairs[ix, , drop = FALSE] |>
+      mutate(label = factor(as.character(label), as.character(label)))
+    traj <- f5_traj_from_pairs(sel)
+    traj_plot <- f5_plot_traj(traj, ~label, ncol = facet_ncol) +
+      theme(
+        legend.position = "none",
+        plot.margin = margin(6, 2, 1, 2, "pt")
+      )
+    if (n_pages > 1L) {
+      # Tag the trajectory ggplot (not the patchwork). Patchwork composites
+      # ignore plot.tag.position.
+      traj_plot <- traj_plot +
+        labs(tag = tags[[i]]) +
+        theme(
+          plot.tag = element_text(size = 9, face = "bold"),
+          plot.tag.position = c(0.00, 1.02)
+        )
+    }
+    (traj_plot / f5_sex_legend()) +
+      plot_layout(heights = c(1, 0.07)) +
+      plot_annotation(theme = theme(plot.margin = margin(2, 2, 2, 2, "mm")))
+  })
+  list(pairs = pairs, pages = pages, tags = tags, n_pages = n_pages)
+}
+
+sel_E_sig <- f5_build_pages(heat_C3)
+sel_F_sig <- f5_build_pages(heat_C2)
+
+# Combined page: A = S21A / Fig. 5d; B = S21B / Fig. 5f.
+f5_tag_panel <- function(plot, tag) {
+  plot +
+    labs(tag = tag) +
+    theme(
+      legend.position = "none",
+      plot.margin = margin(8, 2, 2, 2, "pt"),
+      plot.tag = element_text(size = 9, face = "bold"),
+      plot.tag.position = c(0.00, 1.00)
+    )
+}
+
+f5_build_combined <- function(pairs_A, pairs_B) {
+  traj_A <- f5_traj_from_pairs(pairs_A)
+  traj_B <- f5_traj_from_pairs(pairs_B)
+  pA <- f5_tag_panel(f5_plot_traj(traj_A, ~label, ncol = facet_ncol, square = FALSE), "A")
+  pB <- f5_tag_panel(f5_plot_traj(traj_B, ~label, ncol = facet_ncol, square = FALSE), "B")
+  n_row_A <- as.integer(ceiling(nrow(pairs_A) / facet_ncol))
+  n_row_B <- as.integer(ceiling(nrow(pairs_B) / facet_ncol))
+  (pA / pB / f5_sex_legend()) +
+    plot_layout(heights = c(n_row_A, n_row_B + 0.15, 0.32)) +
+    plot_annotation(theme = theme(plot.margin = margin(2, 2, 2, 2, "mm")))
+}
+
+combined_EF <- f5_build_combined(sel_E_sig$pairs, sel_F_sig$pairs)
+```
+
+S21A: **`r nrow(sel_E_sig$pairs)`** C3 pairs in **`r n_distinct(sel_E_sig$pairs$tissue)`** tissues, **`r sel_E_sig$n_pages`** page(s), 8 columns per row.
+S21B: **`r nrow(sel_F_sig$pairs)`** C2 pairs in **`r n_distinct(sel_F_sig$pairs$tissue)`** tissues, **`r sel_F_sig$n_pages`** page(s), 8 columns per row.
+
+# Supplementary Figure S21A — Panel D expansion
+
+Interaction-model predicted proportions (200 draws; ethnicity / assay marginalised as in Fig5). Facets are every Figure 5 display-roster tissue × cell-type pair with C3 FDR < `r fdr_cutoff`, ordered alphabetically by displayed tissue name and then by FDR, **8 columns per row**. Strip: tissue, cell, then `(FDR...)`. Dashed line = age-50 boundary (5.5).
+
+```{r}
+#| label: s8-pages
+#| fig-width: 7.087
+#| fig-height: 7.874
+#| fig-show: hold
+for (i in seq_along(sel_E_sig$pages)) {
+  print(sel_E_sig$pages[[i]])
+}
+```
+
+```{r}
+#| label: s8-pdf-png
+save_illustrator_pdf_pages(sel_E_sig$pages, pdf_s8, width_mm = w_mm, height_mm = h_mm)
+png_s8 <- save_png_pages(sel_E_sig$pages, png_s8_stem, width_mm = w_mm, height_mm = h_mm, dpi = 300)
+stopifnot(file.exists(pdf_s8))
+```
+
+PDF written to ``r basename(pdf_s8)`` (`r w_mm` x `r h_mm` mm; `r length(sel_E_sig$pages)` pages).
+PNG (300 dpi): ``r paste(basename(png_s8), collapse = ", ")``.
+
+```{r}
+#| label: s8-roster
+sel_E_sig$pairs |>
+  transmute(
+    page = LETTERS[ceiling(row_number() / pairs_per_page)],
+    tissue = tissue_short, cell = cell_short, effect, FDR
+  ) |>
+  kbl(digits = 4, caption = "S21A roster: FDR < 0.05 tissue x cell pairs from Panel C; sorted by tissue then FDR")
+```
+
+### Caption (for `SUPPLEMENTARY_immune_ageing`)
+
+**Supplementary Figure S21A | Sex-stratified compositional trajectories for all significant tissue × cell-type pairs underlying Figure 5d.** Facets show predicted proportions for every Figure 5 display-roster tissue × immune cell-type pair (cytotoxic excluded) with Bayesian FDR < 0.05 on the Panel C midlife sex-gap heatmap. Facets are sorted alphabetically by displayed tissue name and then by FDR, with 8 columns per row. Strip labels report tissue, cell type and Panel C FDR. Lines and ribbons: female (purple) and male (green) posterior predictive means with 95% credible intervals from the shared Figure 5 prediction cache (200 draws; ethnicity and assay marginalised). X-axis: age decade with decades ≥9 pooled as `9+` (display only). Dashed vertical line: age-50 boundary between decades 5 and 6. Styling matches Figure 5d.
+
+# Supplementary Figure S21B — Panel F expansion
+
+Same prediction grid and layout as S21A; pair selection, strip FDR and tissue-then-FDR order come from the Panel E age-by-sex heatmap.
+
+```{r}
+#| label: s9-pages
+#| fig-width: 7.087
+#| fig-height: 7.874
+#| fig-show: hold
+for (i in seq_along(sel_F_sig$pages)) {
+  print(sel_F_sig$pages[[i]])
+}
+```
+
+```{r}
+#| label: s9-pdf-png
+save_illustrator_pdf_pages(sel_F_sig$pages, pdf_s9, width_mm = w_mm, height_mm = h_mm)
+png_s9 <- save_png_pages(sel_F_sig$pages, png_s9_stem, width_mm = w_mm, height_mm = h_mm, dpi = 300)
+stopifnot(file.exists(pdf_s9))
+```
+
+PDF written to ``r basename(pdf_s9)`` (`r w_mm` x `r h_mm` mm; `r length(sel_F_sig$pages)` pages).
+PNG (300 dpi): ``r paste(basename(png_s9), collapse = ", ")``.
+
+```{r}
+#| label: s9-roster
+sel_F_sig$pairs |>
+  transmute(
+    page = LETTERS[ceiling(row_number() / pairs_per_page)],
+    tissue = tissue_short, cell = cell_short, effect, FDR
+  ) |>
+  kbl(digits = 4, caption = "S21B roster: FDR < 0.05 tissue x cell pairs from Panel E; sorted by tissue then FDR")
+```
+
+### Caption (for `SUPPLEMENTARY_immune_ageing`)
+
+**Supplementary Figure S21B | Sex-stratified compositional trajectories for all significant tissue × cell-type pairs underlying Figure 5f.** Layout, prediction cache, 8-column grid and decade axis as Supplementary Figure S21A. Facets, strips and sort order use FDR < 0.05 from the Panel E age-by-sex heatmap. Styling matches Figure 5f.
+
+# Combined Figure — S21A as panel A and S21B as panel B
+
+S21A (`r nrow(sel_E_sig$pairs)` Panel C pairs) and S21B (`r nrow(sel_F_sig$pairs)` Panel E pairs) are stacked on one `r w_mm` × `r h_mm` mm page. Panel A is the Figure 5d expansion; panel B is the Figure 5f expansion. Both grids keep the 8-column layout, tissue-then-FDR sort, horizontal axis text and shared sex legend.
+
+```{r}
+#| label: s8s9-combined
+#| fig-width: 7.087
+#| fig-height: 7.874
+print(combined_EF)
+```
+
+```{r}
+#| label: s8s9-pdf-png
+save_illustrator_pdf_pages(list(combined_EF), pdf_s8s9, width_mm = w_mm, height_mm = h_mm)
+png_s8s9 <- save_png_pages(list(combined_EF), png_s8s9_stem, width_mm = w_mm, height_mm = h_mm, dpi = 300)
+stopifnot(file.exists(pdf_s8), file.exists(pdf_s9), file.exists(pdf_s8s9), file.exists(png_s8s9))
+```
+
+PDF written to ``r basename(pdf_s8s9)`` (`r w_mm` x `r h_mm` mm; 1 page).
+PNG (300 dpi): ``r basename(png_s8s9)``.
+
+### Caption (for `SUPPLEMENTARY_immune_ageing`)
+
+**Supplementary Figure S21 | Sex-stratified compositional trajectories for all significant tissue × cell-type pairs underlying Figure 5d and Figure 5f.** (A) Predicted proportions for every Figure 5 display-roster tissue × immune cell-type pair (cytotoxic excluded) with Bayesian FDR < 0.05 on the Panel C midlife sex-gap heatmap, expanding Figure 5d. (B) Predicted proportions for every display-roster pair with Bayesian FDR < 0.05 on the Panel E age-by-sex heatmap, expanding Figure 5f. Facets in each panel are sorted alphabetically by displayed tissue name and then by FDR, with 8 columns per row. Strip labels report tissue, cell type and FDR for the corresponding heatmap. Lines and ribbons: female (purple) and male (green) posterior predictive means with 95% credible intervals from the shared Figure 5 prediction cache (200 draws; ethnicity and assay marginalised). X-axis: age decade with decades ≥9 pooled as `9+` (display only). Dashed vertical line: age-50 boundary between decades 5 and 6. A shared sex legend is shown at the bottom. Styling follows Figure 5d and Figure 5f.
+
+# Methods notes
+
+* Predictions are shared with main Figure 5 (`sex_pred_eth_na_all.rds`).
+* S21A expands Panel D. S21B expands Panel F. The combined figure places S21A as panel A and S21B as panel B.
+* Only FDR < 0.05 tissue × cell-type pairs on the Fig5 display roster are shown; Body and `cytotoxic` are excluded, as in Panels D and F.
+* Sort order is displayed tissue name (A–Z), then FDR, then absolute effect.
+* Pages use 8 columns per row. Strip labels are wrapped to tissue / cell / FDR lines so they remain readable at that column count.
+* Nature Aging size: max 180 × 200 mm; Helvetica Illustrator PDF via native `pdf()`; PNG at 300 dpi via ragg.
+
+## Session info
+
+```{r}
+sessionInfo()
+```

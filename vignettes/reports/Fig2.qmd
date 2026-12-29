@@ -1,16 +1,23 @@
 ---
-title: "Figure 2 — Asynchronous ageing of immune-cell composition across tissues"
+title: "Figure 2 — Multi-tissue compositional trajectories of immune ageing"
+subtitle: "Decades 1–5 versus 6–10 (reference decade 5); tissue panels from the interaction model, body panels from the random-effect model"
 date: today
 date-format: "DD MMM YYYY"
 title-block-banner: true
-author: 
+author:
   - name: Chen Zhan
     orcid: 0000-0002-4794-8339
     email: chen.zhan@adelaide.edu.au
     affiliation:
       - id: sgc
         name: SAiGENCI, The University of Adelaide
-format: 
+params:
+  seed: 42
+  fig_width_mm: 183
+  fig_height_mm: 181
+  font_family: "Liberation Sans"
+  pdf_dir: figure_pdf
+format:
   html:
     theme: minty
     df-print: paged
@@ -22,1590 +29,1310 @@ format:
     toc-location: left
     toc-title: "Menu"
 knitr:
-  opts_chunk: 
+  opts_chunk:
     message: false
     warning: false
 comments:
-  hypothesis: 
+  hypothesis:
     theme: clean
 editor: source
 abstract: |
-  Immune ageing is asynchronous across tissues.
+  Figure 2 of *A multi-tissue immune map across 5,045 single-cell donors reveals
+  body-wide asynchronous immune ageing*. Age contrasts compare decades 1–5 with
+  decades 6–10. Tissue-level panels use the interaction sccomp model; body-level
+  panels use the random-effect model. Derived quantities are cached locally and
+  recomputed from the fitted models when the cache is absent.
 ---
 
-# Library
-
-
-```{r publication-paths}
-# Portable publication data roots (no HPC absolute paths).
-.path_candidates <- c(
-  file.path("..", "R", "paths.R"),
-  if (requireNamespace("here", quietly = TRUE)) {
-    file.path(here::here(), "vignettes", "R", "paths.R")
-  },
-  file.path("R", "paths.R")
-)
-.path_candidates <- .path_candidates[!is.na(.path_candidates) & nzchar(.path_candidates)]
-.path_file <- .path_candidates[file.exists(.path_candidates)][1]
-if (is.na(.path_file)) {
-  stop(
-    "Cannot find vignettes/R/paths.R. Render from the immuneHealthyBodyMap ",
-    "repository root or from vignettes/reports/, or set IMMUNE_HEALTHY_BODY_MAP_ROOT."
-  )
-}
+```{r}
+#| label: setup
+#| include: false
+# Age-50 contrast uses AGE_GROUPS_V2 and contrast-tagged stage files.
+.path_file <- c(file.path("..", "R", "paths.R"), file.path("vignettes", "R", "paths.R"))
+.path_file <- .path_file[file.exists(.path_file)][1]
+if (is.na(.path_file)) stop("Cannot find vignettes/R/paths.R; render from vignettes/reports/.")
 source(.path_file)
-fig_cache_dir <- path_figure_ready()
-dir.create(path_intermediate("fig2"), recursive = TRUE, showWarnings = FALSE)
-dir.create(path_intermediate("fig4"), recursive = TRUE, showWarnings = FALSE)
-dir.create(path_intermediate("fig5"), recursive = TRUE, showWarnings = FALSE)
-dir.create(path_figure_ready("fig1"), recursive = TRUE, showWarnings = FALSE)
-dir.create(path_figure_ready("fig2"), recursive = TRUE, showWarnings = FALSE)
-dir.create(path_figure_ready("fig4"), recursive = TRUE, showWarnings = FALSE)
-dir.create(path_figure_ready("fig5"), recursive = TRUE, showWarnings = FALSE)
-```
+source("R/publication_helpers.R")
 
-```{r setup-libraries}
-# Set your R library path here if needed
-# .libPaths removed for portability; use renv/conda or site library
-# Ensure required directories exist
-required_dirs <- c(
-  path_figure_ready("fig2"),
-  path_intermediate("fig2")
+earlier_decades <- AGE_GROUPS_V2$earlier
+later_decades <- AGE_GROUPS_V2$later
+reference_decade <- AGE_GROUPS_V2$reference
+stopifnot(identical(as.integer(earlier_decades), 1:5),
+          identical(as.integer(later_decades), 6:10),
+          identical(as.integer(reference_decade), 5L),
+          reference_decade %in% earlier_decades,
+          !reference_decade %in% later_decades)
+
+# Tissue-level eligibility for downstream age-contrast panels.
+# Unique donors per tissue × age group: min donors + balance only.
+tissue_eligibility_config <- list(
+  earlier_decades = earlier_decades,
+  later_decades = later_decades,
+  min_donors_per_group = 10L,
+  min_group_proportion = 0.30
 )
-sapply(required_dirs, function(d) {
-  if (!dir.exists(d)) {
-    dir.create(d, recursive = TRUE, showWarnings = FALSE)
-    message(paste("Created directory:", d))
-  }
+
+age_group_colours <- c(
+  Earlier = "#4C78A8",
+  Later = "#F58518"
+)
+
+report_seed <- 42L
+fig_width_mm <- 183
+fig_height_mm <- 181
+model_interaction <- path_sccomp_model("estimates_age_decade_interaction___L3___disease_FALSE___immune_only_TRUE.rds")
+model_random_effect <- path_sccomp_model("estimates_age_decade___L3___disease_FALSE___immune_only_TRUE.rds")
+cache_dir <- path_intermediate("fig2_major_revision", "model_cache")
+fig_dir <- path_figure_ready("fig2_major_revision")
+pdf_dir <- path_report_pdf_dir("figure_pdf")
+dir.create(pdf_dir, recursive = TRUE, showWarnings = FALSE)
+dir.create(cache_dir, recursive = TRUE, showWarnings = FALSE)
+dir.create(fig_dir, recursive = TRUE, showWarnings = FALSE)
+
+sccomp_build <- use_publication_sccomp(file.path(cache_dir, "sccomp_model_cache"), file.path(cache_dir, "stan_output"))
+
+suppressPackageStartupMessages({
+  library(ggplot2); library(patchwork); library(tidyHeatmap); library(ComplexHeatmap)
+  library(gganatogram); library(ggrepel); library(ggbeeswarm); library(ggh4x); library(knitr)
 })
+theme_set(theme_multipanel)
+kbl <- function(x, digits = 3, ...) knitr::kable(x, digits = digits, ...)
+n_of <- function(x) format(x, big.mark = ",")
+code <- function(x) paste0("`` ", x, " ``")
 
-library(tidySummarizedExperiment)
-library(tidySingleCellExperiment)
-library(HDF5Array)
-library(magrittr)
-library(sccomp)
-library(targets)
-library(tidyverse)
-library(tidybulk)
-library(brms)
-library(rstan)
-library(cmdstanr)
-library(here)  # For path management
-library(plotly)
-library(ggplot2)
-library(ggforce)  # for geom_bspline
-library(grid)     # for unit()
-library(gganatogram)
-library(zellkonverter)
-library(cellNexus)
-library(Seurat)
-library(tidyseurat)
-library(schex)
-library(patchwork)
-library(ComplexHeatmap)
-library(tidyHeatmap)
-library(ggnewscale)  # For multiple color scales in one plot
-
-```
-
-# Age range across tissue
-
-```{r load-data}
-# Resolve the configured pseudobulk SummarizedExperiment.
-hdf5_path = path_pseudobulk_h5ad()
-
-if (!file.exists(hdf5_path)) {
-  warning(paste("HDF5 file not found at:", hdf5_path, "\nPlease update the path."))
-}
-
-# Resolve the vendored covariate-mapping helper.
-edit_covariates_path = path_edit_covariates()
-
-if (file.exists(edit_covariates_path)) {
-  source(edit_covariates_path)
-} else {
-  warning(paste("edit_covariates.R not found at:", edit_covariates_path, "\nPlease update the path."))
-}
-
-cell_metadata <-
-  get_publication_metadata() %>% filter(disease=="normal") |> filter(age_days > 365) 
-
-samples = cell_metadata |>
-  distinct(sample_id,
-           self_reported_ethnicity,
-           assay,
-           age_days,
-           sex,
-           tissue,
-           disease) |> as_tibble() %>%
-  edit_covariates() %>%
-  filter(sex %in% c("female", "male")) %>%
-  mutate(
-    age_groups = case_when(
-      age_decade  %in% c('1', ' 2', '3') ~ 'Young',
-      age_decade  %in% c('4', ' 5', '6') ~ 'Mid',
-      age_decade  %in% c('7', ' 8', '9') ~ 'Old',
-      .default = 'Old',
-    )
-  ) %>% distinct(sample_id, tissue_groups, age_years)
-
-# Create dictionary of shortened tissue names (shared across plots)
-tissue_name_dict <- c(
-  "blood" = "Blood",
-  "sensory-related structures" = "Sensory",
-  "cerebral lobes and cortical areas" = "Cerebral cortex",
-  "limbic and basal systems" = "Limbic/basal",
-  "liver" = "Liver",
-  "bone marrow" = "Bone marrow",
-  "large intestine" = "Large int",
-  "lymphatic system" = "Lymphatic",
-  "small intestine" = "Small int",
-  "respiratory system" = "Respiratory",
-  "renal system" = "Renal",
-  "brainstem and cerebellar structures" = "Hindbrain",
-  "cardiovascular system" = "Cardiovascular",
-  "general brain and major structures" = "Brain",
-  "vasculature" = "Vasculature",
-  "ovary" = "Ovary",
-  "integumentary system (skin)" = "Skin",
-  "nasal, oral, and pharyngeal regions" = "Pharyngeal",
-  "muscular system (skeletal muscles)" = "Skeletal muscle",
-  "prostate" = "Prostate",
-  "breast" = "Breast",
-  "digestive system (general)" = "Digestive",
-  "digestive tract junctions and connections" = "Digestive junction",
-  "oesophagus" = "Oesophagus",
-  "female reproductive system" = "Female repro",
-  "spleen" = "Spleen",
-  "peritoneal and abdominal cavity structures" = "Peritoneal",
-  "thymus" = "Thymus",
-  "adipose tissue" = "Adipose",
-  "trachea" = "Trachea",
-  "endocrine system" = "Endocrine",
-  "pancreas" = "Pancreas",
-  "miscellaneous glands" = "Glands",
-  "stomach" = "Stomach",
-  "gallbladder" = "Gallbladder",
-  "connective tissue" = "Connective"
+antigen_naive <- c("b naive", "cd4 naive", "cd8 naive")
+antigen_experienced <- c(
+  "b memory", "cd4 tcm", "cd4 th1 em", "cd4 th1/th17 em", "cd4 th17 em", "cd4 th2 em",
+  "cd4 fh em", "cd8 tcm", "cd8 tem", "treg"
 )
-
-```
-
-```{r define-theme}
-theme_multipanel =
-  theme_bw() +
-  theme(
-    panel.border = element_blank(),
-    axis.line = element_line(size = 0.1),
-    panel.grid.major = element_blank(),
-    panel.grid.minor = element_blank(),
-    legend.position = "bottom",
-    strip.background = element_blank(),
-    axis.title.y = element_text(margin = margin(
-      t = 0,
-      r = 0,
-      b = 0,
-      l = 0
-    ), size = 7),
-    axis.title.x = element_text(margin = margin(
-      t = 0,
-      r = 0,
-      b = 0,
-      l = 0
-    ), size = 7),
-    panel.spacing.x = unit(0.1, "lines"),
-    axis.text.x = element_text(size = 6),
-    axis.text.y = element_text(size = 6),
-    strip.text.x = element_text(size = 7),
-    strip.text.y = element_text(size = 7),
-    
-    # legend
-    legend.key.size = unit(5, 'mm'),
-    legend.title = element_text(size = 7),
-    legend.text = element_text(size = 6),
-    
-    # Avoid text clipping for facets. Currently not merged remotes::install_github("tidyverse/ggplot2#4223")
-    strip.clip = "off",
-    
-    # Title
-    plot.title = element_text(size = 7),
-    
-    axis.line.x = element_line(size = 0.2),
-    axis.line.y = element_line(size = 0.2),
-    axis.ticks.x = element_line(size = 0.2),
-    axis.ticks.y = element_line(size = 0.2)
-  )
-```
-
-```{r fig.width=6, fig.height=5, label="age-range-plot"}
-
-# 1. summarize
-Plot__sample_summary <-
-  samples %>%
-  group_by(tissue_groups) %>%
-  summarise(
-    n          = n(),
-    min_age    = min(age_years, na.rm = TRUE),
-    max_age    = max(age_years, na.rm = TRUE),
-    median_age = median(age_years, na.rm = TRUE)
-  ) %>%
-  # Apply shortened names
-  mutate(tissue_groups_short = recode(tissue_groups, !!!tissue_name_dict)) %>%
-  # optional: order tissues by descending median age
-  mutate(tissue_groups_short = fct_reorder(tissue_groups_short, -median_age)) %>%
-  # 2. plot
-  ggplot(aes(x = tissue_groups_short)) +
-  # errorbar for [min, max]
-  geom_errorbar(aes(ymin = min_age, ymax = max_age),
-                width = 0,
-                colour = "grey50") +
-  
-  # dot at median, sized by sample count
-  geom_point(aes(y    = median_age, size = n), colour = "black") +
-  
-  scale_size_area(max_size = 3, name     = "Sample size") +
-  
-  labs(x = "Tissue", y = "Age (years)", title = "Age distribution by tissue") +
-  theme_multipanel +
-  theme(
-    axis.text.x = element_text(
-      angle = 90,
-      vjust = 0.5,
-      hjust = 1
-    )
-  )
-
-Plot__sample_summary
-
-```
-
-# Volcano plot
-
-```{r volcano-theme}
-
-# Signed square-root transform for the x axis
-signed_sqrt_trans <- scales::trans_new(
-  name = "signed_sqrt",
-  transform = function(x) sign(x) * sqrt(abs(x)),
-  inverse = function(x) sign(x) * (x^2)
+antigen_colours <- c(
+  "Antigen-experienced" = "#E41A1C",
+  "Antigen-naive" = "#377EB8",
+  "Other" = "grey55"
 )
-
-path_binary_test = file.path(path_intermediate("fig2"), "sccomp_binary_test_v2.rds")
-
-if (file.exists(path_binary_test)) {
-  binary_test = readRDS(path_binary_test)
-} else {
-  # Load the configured L3 sccomp estimates.
-  est <- readRDS(
-    path_sccomp_estimates("estimates_age_decade___L3___disease_FALSE___immune_only_TRUE.rds")
-  )
-  # Old (young: decades 1-4) vs late (decades 6-9), age_decade5 as reference
-  binary_test = est |> sccomp_test(contrasts = '(0 + `age_decade6` + `age_decade7` + `age_decade8` + `age_decade9`)/6 - (`age_decade1` + `age_decade2` + `age_decade3` + `age_decade4`)/4')
-  saveRDS(binary_test, file = path_binary_test)
-}
-
-# Dictionary of cell type abbreviations (consistent with Fig4.qmd)
-cell_type_abbrev_dict <- c(
-  # Red cell types
-  "macrophage" = "Mac",
-  "cd4 th1 em" = "CD4\nTh1\nEM",
-  "cd4 th1/th17 em" = "CD4\nTh1/17 EM",
-  "cd4 th17 em" = "CD4\nTh17 EM",
-  "cd4 th2 em" = "CD4\nTh2 EM",
-  "cd8 naive" = "CD8\nNaive",
-  "plasma" = "Plasma",
-  # Blue cell types
-  "granulocyte" = "Gran",
-  "cd4 naive" = "CD4\nNaive",
-  "b naive" = "B\nNaive",
-  "nk" = "NK",
-  "nkt" = "NKT",
-  "cdc" = "CDC",
-  "pdc" = "PDC",
-  # Additional cell types
-  "b memory" = "B\nMemory",
-  "cd14 mono" = "CD14\nMono",
-  "cd16 mono" = "CD16\nMono",
-  "cd4 fh em" = "CD4\nFH EM",
-  "cd4 tcm" = "CD4\nTCM",
-  "cd8 tcm" = "CD8\nTCM",
-  "cd8 tem" = "CD8\nTEM",
-  "ilc" = "ILC",
-  "mait" = "MAIT",
-  "mast" = "Mast",
-  "tgd" = "TGD",
-  "treg" = "Treg"
-)
-
-
-Plot__volcano <-
-  binary_test |> # use sccomp test
-  filter(L3 != "cytotoxic") %>% 
-  mutate(
-    naive_experienced = case_when(
-      L3 |> str_detect("naive") ~ "Antigen-naive lymphocytes",
-      L3 |> str_detect("cd4|cd8|memory") ~ "Antigen-experienced lymphocytes"
-    )
-  ) |>
-  mutate(significant = c_FDR < 0.05) |>
-  mutate(
-    L3_abbrev = recode(L3, !!!cell_type_abbrev_dict),
-    L3_abbrev = case_when(c_FDR < 0.05 ~ L3_abbrev)
-  ) |>
-  ggplot(aes(c_effect, c_FDR)) +
-  geom_hline(yintercept = 0.05, linetype = "dashed", color = "black", alpha = 0.5, linewidth = 0.3) +
-  geom_point(aes(color = naive_experienced, size = significant), alpha = 0.6) +
-  ggrepel::geom_text_repel(aes(label = L3_abbrev), size = 2, point.padding = 1.5) +
-  ylab("False discovery rate
-(inverse log scale)") +
-  xlab("Composition change") +
-  scale_y_continuous(trans = tidybulk::log10_reverse_trans()) +
-  scale_x_continuous(trans = signed_sqrt_trans) +
-  scale_color_brewer(palette = "Set1", na.value = "grey50") +
-  scale_size_manual(values = c(`FALSE` = 0.5, `TRUE` = 1.5), guide = "none") +
-  theme_multipanel
-
-
+heatmap_lim <- 1.5
 ```
 
-```{r fig.width = 7, fig.height = 6, label="volcano-plot"}
-print(Plot__volcano)
-```
+::: {.callout-note}
+## Models used
 
-# Anatogram
+* **Interaction model** (tissue level): `estimates_age_decade_interaction___L3___disease_FALSE___immune_only_TRUE.rds`
+* **Random-effect model** (body level): `estimates_age_decade___L3___disease_FALSE___immune_only_TRUE.rds`
 
-```{r load-anatogram-libs}
+Place both fitted objects in `SCCOMP_ESTIMATES_DIR` or `vignettes/data/zenodo_release/sccomp_estimates/`. Derived stages are cached locally and recomputed when absent. Tissue eligibility (≥`r tissue_eligibility_config$min_donors_per_group` donors/group and ≥`r 100 * tissue_eligibility_config$min_group_proportion`% balance) filters panels A/D/E/F after the fitted models are read.
+:::
 
-library(gganatogram)
+| Panel | Content | Level | Model |
+|---|---|---|---|
+| A | Age decade range per tissue | tissue | interaction (`count_data`) |
+| B | Body-level composition change (volcano) | body | random effect |
+| C | Body-level age trajectories (FDR &lt; 0.05) | body | random effect |
+| D | Myeloid vs lymphoid shift (anatogram) | tissue | interaction |
+| E | Age effect heatmap (tissue rows + body row) | both | interaction + random effect |
+| F | Respiratory cell-type trajectories (significant) | tissue | interaction |
 
-# Path to the configured L0 (lineage-level) sccomp estimates.
-est_l0_path = path_sccomp_estimates("estimates_age_decade___L0___disease_FALSE___immune_only_TRUE.rds")
-if (file.exists(est_l0_path)) {
-  est_l0 = readRDS(est_l0_path)
-} else {
-  stop(paste("Estimates file not found at:", est_l0_path, "\nPlease update the path."))
-}
-
-new_df <-
-  est_l0 |>
-  attr("count_data") |>
-  sccomp:::.subset(sample_id) |>
-  distinct(age_decade, tissue_groups) |>
-  arrange(age_decade) |>
-  mutate(sex = NA, ethnicity_groups_imputed = NA) |>
-  mutate(sample_id = glue::glue("my_sample_{1:n()}")) |>
-  mutate(sample_id = if_else(
-    sample_id |> is.na(),
-    glue::glue("my_sample_imputed_{row_number()}") ,
-    sample_id
-  )) 
-
-
-pred =
-    est_l0 |>
-    sccomp_predict(
-      formula_composition = ~ age_decade + sex + age_decade:sex + ethnicity_groups_imputed + (age_decade + sex + age_decade:sex | tissue_groups),
-      new_data = new_df,
-      summary_instead_of_draws = F,
-      robust = TRUE
-    )
-
-myeloid_types  <- c("dc", "granulocyte", "macrophage", "mast", "monocytic")
-lymphoid_types <- c("b", "t", "nk", "nkt", "ilc", "cytotoxic")
-
-pred <- 
-  pred %>% 
-  mutate(lineage = case_when(
-    L0 %in% myeloid_types  ~ "myeloid",
-    L0 %in% lymphoid_types ~ "lymphoid",
-    TRUE                   ~ NA_character_
-  )) %>% 
-  mutate(
-    age_group = case_when(
-      as.numeric(as.character(age_decade)) < 5 ~ 'young',
-      as.numeric(as.character(age_decade)) >= 5 ~ 'old'
-    )
-  )
-
-
-
-# 1. Define your mapping: your organ names → gganatogram keys
-organ_map <- c(
-  "adipose tissue"                       = "adipose_tissue",
-  "blood"                                 = "leukocyte",
-  "bone marrow"                           = "bone_marrow",
-  "brainstem and cerebellar structures"   = "cerebellum",
-  # choose one; adjust if needed
-  "breast"                                = "breast",
-  "cerebral lobes and cortical areas"     = "brain",
-  "endocrine system"                      = "pituitary_gland",
-  # representative; adjust if you prefer thyroid_gland, etc.
-  "female reproductive system"            = NA_character_,
-  # no male equivalent in hgMale_key
-  "integumentary system (skin)"           = "skin",
-  "large intestine"                       = "colon",
-  "liver"                                 = "liver",
-  "lymphatic system"                      = "lymph_node",
-  "nasal, oral, and pharyngeal regions"   = "nasal_pharynx",
-  "oesophagus"                            = "esophagus",
-  "pancreas"                              = "pancreas",
-  "prostate"                              = "prostate",
-  "renal system"                          = "kidney",
-  # or "renal_cortex"
-  "respiratory system"                    = "lung",
-  "sensory-related structures"            = NA_character_,
-  # map manually if you pick eye, ear, etc.
-  "small intestine"                       = "small_intestine",
-  "spleen"                                = "spleen",
-  "stomach"                               = "stomach",
-  "thymus"                                = "thymus",
-  "trachea"                               = "trachea"
-)
-
-# ---------------------------------------------------------------------------
-# Draw-level statistical test of the age-related lineage shift per tissue.
-#
-# Instead of averaging `proportion` across draws first (which discards all
-# uncertainty and forces every tissue to be plotted), we keep the posterior
-# draws and, for each tissue, estimate:
-#   * the fold change / effect of the old-vs-young shift per lineage, and
-#   * a posterior probability + sccomp-style FDR for that shift,
-# so that only tissues with a credible myeloid-vs-lymphoid shift are shown.
-# ---------------------------------------------------------------------------
-
-# Tissues are kept for plotting when their myeloid-vs-lymphoid contrast FDR is
-# below this threshold.
-fdr_threshold <- 0.05
-
-# 1. Aggregate the L0-level proportions up to the lineage level for every
-#    posterior draw (sum the cell types that belong to each lineage), then
-#    average across the age decades that make up each age group.
-draw_lineage <-
-  pred %>%
-  filter(!is.na(lineage)) %>%
-  group_by(.draw, tissue_groups, age_decade, age_group, lineage) %>%
-  summarise(proportion = sum(proportion, na.rm = TRUE), .groups = "drop") %>%
-  group_by(.draw, tissue_groups, lineage, age_group) %>%
-  summarise(proportion = mean(proportion, na.rm = TRUE), .groups = "drop")
-
-# 2. Per draw: old-vs-young effect (difference) and log2 fold change per lineage.
-draw_effect <-
-  draw_lineage %>%
-  pivot_wider(names_from = age_group, values_from = proportion) %>%
-  filter(!is.na(old), !is.na(young)) %>%
-  mutate(
-    effect = old - young,
-    lfc    = log2((old + 1e-6) / (young + 1e-6))
-  )
-
-# 3. Summarise the posterior per tissue x lineage:
-#    fold change / effect (median across draws) and the posterior probability
-#    of the shift together with a sccomp-style Bayesian FDR (sorted cumulative
-#    mean of the probability that the effect lies on the opposite side of 0).
-lineage_stats <-
-  draw_effect %>%
-  group_by(tissue_groups, lineage) %>%
-  summarise(
-    median_young = median(young),
-    median_old   = median(old),
-    c_effect     = median(effect),
-    c_lfc        = median(lfc),
-    fc           = 2 ^ median(lfc),
-    p_increase   = mean(effect > 0),
-    p_decrease   = mean(effect < 0),
-    .groups      = "drop"
-  ) %>%
-  mutate(pH0 = pmin(p_increase, p_decrease)) %>%
-  group_by(lineage) %>%
-  arrange(pH0, .by_group = TRUE) %>%
-  mutate(FDR = cummean(pH0)) %>%
-  ungroup()
-
-# 4. Directly contrast the two lineages within each tissue for each draw
-#    (delta > 0 => myeloid increases relative to lymphoid, delta < 0 => the
-#    reverse). This is the quantity that drives the anatogram colouring, so its
-#    FDR is what decides whether a tissue is "significant".
-draw_contrast <-
-  draw_effect %>%
-  dplyr::select(.draw, tissue_groups, lineage, effect) %>%
-  pivot_wider(names_from = lineage, values_from = effect) %>%
-  filter(!is.na(myeloid), !is.na(lymphoid)) %>%
-  mutate(delta = myeloid - lymphoid)
-
-contrast_stats <-
-  draw_contrast %>%
-  group_by(tissue_groups) %>%
-  summarise(
-    c_delta    = median(delta),
-    p_myeloid  = mean(delta > 0),   # P(myeloid increase relative to lymphoid)
-    p_lymphoid = mean(delta < 0),   # P(lymphoid increase relative to myeloid)
-    .groups    = "drop"
-  ) %>%
-  mutate(pH0 = pmin(p_myeloid, p_lymphoid)) %>%
-  arrange(pH0) %>%
-  mutate(
-    FDR         = cummean(pH0),
-    significant = FDR < fdr_threshold
-  ) %>%
-  ungroup()
-
-# 5. Assemble the plot data. Keep the per-lineage effect (`value`) that the
-#    downstream anatogram code expects and attach the contrast statistics.
-df <-
-  lineage_stats %>%
-  left_join(
-    contrast_stats %>%
-      dplyr::select(tissue_groups, c_delta, contrast_FDR = FDR, significant),
-    by = "tissue_groups"
-  ) %>%
-  mutate(organ = recode(tissue_groups, !!!organ_map)) %>%
-  rename(value = c_effect)
-  
-
-
-data("hgMale_key", package = "gganatogram")
-
-# 3. Merge your values & lineage onto the key
-df_merged <- hgMale_key %>%
-  dplyr::select(-value) %>% 
-  left_join(df, by = "organ") %>% 
-  filter(!is.na(value))
-
-```
-
-## myeloid vs lymphoid
-
-```{r fig.width=8, fig.height=6, label="myeloid-lymphoid-plot"}
-
-# 1. define your palette
-colour_scheme <- c(
-  myeloid_pos_lymphoid_neg = "#d73027", # red
-  lymphoid_pos_myeloid_neg = "#4575b4", # blue
-  both_positive            = "#1a9850", # green
-  both_negative            = "#762a83"   # purple
-)
-
-# 2. pivot + classify + assign colour
-df_coloured <- df_merged %>%
-  dplyr::select(organ, lineage, value) %>%
-  pivot_wider(
-    names_from = lineage,
-    values_from = value
-  ) %>%
-  mutate(
-    effect_category = case_when(
-      lymphoid >  0 & myeloid >  0 ~ "both_positive",
-      lymphoid <  0 & myeloid <  0 ~ "both_negative",
-      myeloid >  0 & lymphoid <  0 ~ "myeloid increase\nlymphoid decrease",
-      lymphoid >  0 & myeloid <  0 ~ "lymphoid increase\nmyeloid decrease",
-      TRUE                          ~ NA_character_
-    ),
-    colour = colour_scheme[effect_category]
-  ) %>% 
-  mutate(value = abs(myeloid - lymphoid)) 
-
-df_coloured %<>%
-  mutate(
-    value = ifelse(effect_category == 'lymphoid increase\nmyeloid decrease', -value, value)
-  )
-
-Plot__df_coloured <- 
-  df_coloured %>% 
-  rename(c_delta  = value) %>% 
-  dplyr::select(-colour) %>% 
-  left_join(df_merged) %>% 
-  mutate(
-    lineage_to_keep = case_when(
-      lymphoid > myeloid ~ "lymphoid",
-      myeloid > lymphoid ~ "myeloid",
-      TRUE ~ lineage   # keeps both if exactly tied
-    )
-  ) %>%
-  filter(lineage == lineage_to_keep) %>%
-  select(-lineage_to_keep)
-
-Plot__anatogram <-
-  gganatogram(
-    data = Plot__df_coloured  %>% 
-      mutate(
-        type = effect_category,
-        value = c_delta 
-      )
-    %>% arrange(desc(organ == "skin"))
-    ,
-    fillOutline = 'lightgray', 
-    organism = 'human',
-    sex = 'male',
-    fill = "value", ggplot2_only = T
-  ) +
-  facet_wrap( ~ type) +
-  scale_fill_gradientn(
-    colors = rev(RColorBrewer::brewer.pal(11, "RdBu")),
-    # low=blue, high=red
-    values = scales::rescale(c(
-      min(df_coloured$value, na.rm = TRUE),
-      0,
-      max(df_coloured$value, na.rm = TRUE)
-    )),
-    limits = c(
-      min(df_coloured$value, na.rm = TRUE),
-      max(df_coloured$value, na.rm = TRUE)
-    ),
-    name   = NULL,
-    # remove default "value"
-    labels = c("Lymphoid increase", "Myeloid increase"),
-    # bottom, top
-    breaks = c(
-      min(df_coloured$value, na.rm = TRUE),
-      max(df_coloured$value, na.rm = TRUE)
-    )              # only show two ticks
-  ) +
-  guides(
-    fill = guide_colorbar(
-      title = NULL,
-      direction = "horizontal", 
-      position = 'bottom',
-      title.position = "bottom",
-      title.hjust = 0.5,
-      barwidth = 8,
-      barheight = 0.8,
-      # custom labels at ends
-      label.position = "bottom"
-    )
-  ) +
-  theme_void() 
-
-```
-
-## Add organ labels to the anatogram
-
-Extract each organ's centroid from the built plot (using the panel where the
-organ is actually coloured) and draw a leader line + text label just outside
-the body outline. Ported from `report/Fig_files/Fig2.R`.
-
-```{r fig.width=8, fig.height=6, label="anatogram-labels"}
-
-# Thin borders for ALL polygon and path layers (body outline + organs)
-Plot__anatogram$layers <- lapply(Plot__anatogram$layers, function(layer) {
-  if (inherits(layer$geom, "GeomPolygon") || inherits(layer$geom, "GeomPath")) {
-    layer$aes_params$linewidth <- 0.1
-    layer$aes_params$colour <- "grey40"
-  }
-  layer
-})
-
-# Use ggplot_build to extract organ centroids WITH correct panel/facet assignments
-built <- ggplot_build(Plot__anatogram)
-facet_layout <- built$layout$layout
-facet_layout$PANEL <- as.integer(as.character(facet_layout$PANEL))
-
-# For each organ layer, find the panel where it has a visible (non-grey) fill and
-# use that panel's polygon centroid as the label anchor. Layers 1-2 are the body
-# outline + path, so organ layers start at index 3.
-organ_centroids <- do.call(rbind, lapply(3:length(built$data), function(i) {
-  d <- built$data[[i]]
-  if (is.null(d) || nrow(d) == 0) return(NULL)
-  if (!"x" %in% names(d) || !"y" %in% names(d)) return(NULL)
-
-  raw_d <- Plot__anatogram$layers[[i]]$data
-  organ_name <- if (is.data.frame(raw_d) && "id" %in% names(raw_d)) {
-    unique(na.omit(raw_d$id))[1]
-  } else {
-    NA_character_
-  }
-  if (is.na(organ_name) || organ_name == "human_male_outline") return(NULL)
-
-  d$PANEL_int <- as.integer(as.character(d$PANEL))
-  panel_fills <- d %>%
-    group_by(PANEL_int) %>%
-    summarise(fill_val = unique(fill)[1], .groups = "drop")
-
-  active_panel <- panel_fills %>%
-    filter(fill_val != "lightgray" & fill_val != "#D3D3D3" & fill_val != "grey") %>%
-    pull(PANEL_int)
-
-  if (length(active_panel) == 0) active_panel <- panel_fills$PANEL_int[1]
-  active_panel <- active_panel[1]
-
-  panel_d <- d %>% filter(PANEL_int == active_panel)
-  tibble(
-    organ = organ_name,
-    x = mean(panel_d$x, na.rm = TRUE),
-    y = mean(panel_d$y, na.rm = TRUE),
-    PANEL = active_panel
-  )
-}))
-
-# Manually anchor "skin" (for label only, otherwise it will cover all other tissues on plot).
-organ_centroids <-
-  bind_rows(
-    tibble(organ = "skin", x = 54.1, y = -103, PANEL = 1L),
-    organ_centroids
-  )
-
-if (!is.null(organ_centroids) && nrow(organ_centroids) > 0) {
-  organ_centroids <- organ_centroids %>%
-    left_join(facet_layout %>% dplyr::select(PANEL, type), by = "PANEL") %>%
-    mutate(label = gsub("_", " ", organ)) %>%
-    filter(!is.na(type)) %>%
-    distinct(organ, .keep_all = TRUE)
-
-  # Panel 1 = left body, Panel 2 = right body
-  left_facet  <- as.character(facet_layout$type[facet_layout$PANEL == 1])
-  right_facet <- as.character(facet_layout$type[facet_layout$PANEL == 2])
-  organ_centroids$type <- as.character(organ_centroids$type)
-
-  left_labels  <- organ_centroids %>% filter(type == left_facet)
-  right_labels <- organ_centroids %>% filter(type == right_facet)
-
-  # Position labels just outside body edges, spread evenly in y
-  if (nrow(left_labels) > 0) {
-    left_labels <- left_labels %>%
-      arrange(desc(y)) %>%
-      mutate(
-        label_x = 15,
-        label_y = seq(from = max(y) + 5, to = min(y) - 5, length.out = n())
-      )
-  }
-
-  if (nrow(right_labels) > 0) {
-    right_labels <- right_labels %>%
-      arrange(desc(y)) %>%
-      mutate(
-        label_x = 102,
-        label_y = seq(from = max(y) + 5, to = min(y) - 5, length.out = n())
-      )
-  }
-
-  Plot__anatogram <- Plot__anatogram +
-    geom_segment(
-      data = left_labels,
-      aes(x = x, y = y, xend = label_x, yend = label_y),
-      linewidth = 0.15, colour = "grey60", inherit.aes = FALSE
-    ) +
-    geom_text(
-      data = left_labels,
-      aes(x = label_x, y = label_y, label = label),
-      size = 5 / .pt, hjust = 1, colour = "grey20", inherit.aes = FALSE
-    ) +
-    geom_segment(
-      data = right_labels,
-      aes(x = x, y = y, xend = label_x, yend = label_y),
-      linewidth = 0.15, colour = "grey60", inherit.aes = FALSE
-    ) +
-    geom_text(
-      data = right_labels,
-      aes(x = label_x, y = label_y, label = label),
-      size = 5 / .pt, hjust = 0, colour = "grey20", inherit.aes = FALSE
-    ) +
-    coord_cartesian(clip = "off") +
-    theme(panel.spacing.x = unit(0, "pt"))
-}
-
-print(Plot__anatogram)
-
-```
-
-# Heatmap: Binarised age (early vs late)
-
-Age effects (fixed and random) across different tissue
+# Setup and model computations
 
 ```{r}
-#| label: heatmap load data
-#| eval: false
-
-# This chunk documents how `effect_by_tissue_fixed_plus_random.rds`
-# (loaded in the plotting chunk below) was generated. Update the path to your
-# sccomp estimates file to reproduce.
-est <- readRDS(
-  path_sccomp_estimates("estimates_age_decade___L3___disease_FALSE___immune_only_TRUE.rds")
-)
-
-cell_type_col = 'L3'
-
-combination_fn_diff <- function(terms, age_split) {
-  uq_split = unique(na.omit(age_split))
-  if (length(uq_split) > 2) {
-    stop("only binary splits supported")
-  }
-  if (!all(age_split %in% c("Early", "Late"))) {
-    stop("age split should be either 'Early', 'Late' or NA")
-  }
-
-  # remove NAs
-  terms = terms[!is.na(age_split)]
-  age_split = na.omit(age_split)
-
-  terms_split = split(terms, age_split)
-  terms = lapply(names(terms_split), function(group_name) {
-    x = terms_split[[group_name]]
-    denom = if (group_name == "Late") length(x) + 1 else length(x)
-    sprintf("((%s) / %d)", paste(x, collapse = " + "), denom)
-  })
-  names(terms) = names(terms_split)
-  
-  if (length(terms) == 1) {
-    contr = terms[[1]]
-    if (names(terms) == "Early") {
-      contr = paste0("-", contr)
-    }
-  } else {
-    contr = paste(terms$Late, terms$Early, sep = " - ")
-  }
-  
-  return(contr)
-}
-
-age_bins_all = c("1", "2", "3", "4", "5", "6", "7", "8", '9', '10')
-age_bins = c("1", "2", "3", "4", "6", "7", "8", '9', '10') # bins without intercept - Senior_50
-age_binary = setNames(c("Early", "Early", "Early", "Early", "Late", "Late", "Late", "Late", "Late"), age_bins)
-
-load(file.path(path_intermediate("fig2"), "df_cell_statistics.RData"))
-
-param_df = est |>
-  filter(grepl("age_decade", parameter) &
-           !grepl(":", parameter)) |>
-  mutate(params = str_split(parameter, "___", simplify = TRUE),
-         params = (\(x) {
-           colnames(x) = c("Age", "Tissue")
-           as.data.frame(x)
-         })(params)) |>
-  dplyr::select(params, parameter) |>
-  tidyr::unpack(params) %>%
-  mutate(
-    Age = str_replace(Age, "age_decade", ""),
-    Age = str_replace(Age, ":.+", ""),
-    Tissue = if_else(Tissue == "", "global", Tissue),
-    AgeBinary = age_binary[Age]
-  ) |>
-  distinct()
-
-param_df
-
-contrasts = list()
-
-# Age_only effect
-contrasts = param_df %>% 
-  drop_na() |>
-  mutate(
-    Tissue = sprintf("Age_only effect (%s)", Tissue),
-    term = sprintf("`%s`", parameter)
-  ) |>
-  group_by(Tissue) |>
-  reframe(
-    contr = combination_fn_diff(term, AgeBinary)
-  ) |>
-  drop_na() |>
-  deframe() |>
-  c(contrasts)
-
-contrasts2 = contrasts[setdiff(names(contrasts), "Age_only effect (global)")]
-contrasts2_names = names(contrasts2)
-
-contrasts2 = contrasts2 %>% paste('+', contrasts["Age_only effect (global)"]) %>% as.list()
-names(contrasts2) = contrasts2_names
-
-effect_by_tissue_fixed_plus_random = est |>
-  sccomp_test(contrasts = contrasts2) |>
-  mutate(
-    test_type = gsub("^(.+effect) \\((.+)\\)$", "\\1", parameter),
-    tissue = gsub("^(.+effect) \\((.+)\\)$", "\\2", parameter)
-  ) |>
-  dplyr::rename(cell_type_unified_ensemble = !!sym(cell_type_col))
-```
-
-## Plot__Heatmap_Binarised_age
-
-```{r fig.height=9, fig.width=10}
-#| label: Plot__Heatmap_Binarised_age
-
-load(file.path(path_intermediate("fig2"), "df_cell_statistics.RData"))
-
-effect_by_tissue_fixed_plus_random <- readRDS(file.path(path_intermediate("fig2"), "effect_by_tissue_fixed_plus_random.rds"))
-
-fdr = effect_by_tissue_fixed_plus_random$c_FDR
-min_fdr = fdr[fdr > 0] %>% min
-
-effect_by_tissue_fixed_plus_random$c_FDR[fdr == 0] = min_fdr
-
-# Cell type abbreviations for the heatmap (single line, no line breaks)
-cell_type_abbrev_dict_heatmap <- c(
-  "macrophage" = "Mac",
-  "cd4 th1 em" = "CD4 Th1 EM",
-  "cd4 th1/th17 em" = "CD4 Th1/17 EM",
-  "cd4 th17 em" = "CD4 Th17 EM",
-  "cd4 th2 em" = "CD4 Th2 EM",
-  "cd8 naive" = "CD8 Naive",
-  "plasma" = "Plasma",
-  "granulocyte" = "Gran",
-  "cd4 naive" = "CD4 Naive",
-  "b naive" = "B Naive",
-  "nk" = "NK",
-  "nkt" = "NKT",
-  "cdc" = "CDC",
-  "pdc" = "PDC",
-  "b memory" = "B Memory",
-  "cd14 mono" = "CD14 Mono",
-  "cd16 mono" = "CD16 Mono",
-  "cd4 fh em" = "CD4 FH EM",
-  "cd4 tcm" = "CD4 TCM",
-  "cd8 tcm" = "CD8 TCM",
-  "cd8 tem" = "CD8 TEM",
-  "ilc" = "ILC",
-  "mait" = "MAIT",
-  "mast" = "Mast",
-  "tgd" = "TGD",
-  "treg" = "Treg"
-)
-
-library(grid)
-
-bar_size_top  <- grid::unit(3, "mm")
-bar_size_side <- grid::unit(5, "mm")
-
-anno_axis_none <- list(
-  labels = FALSE,
-  at = NULL
-)
-
-anno_name_gp <- grid::gpar(
-  fontsize = 7,
-  fontface = "plain"
-)
-
-Plot__Heatmap_Binarised_age <-
-  effect_by_tissue_fixed_plus_random |>
-  as_tibble() |>
-  mutate(size = -log10(c_FDR)) |>
-  left_join(df_cells_ct, by = "cell_type_unified_ensemble") |>
-  left_join(df_cells_tissue, by = "tissue") |>
-  mutate(
-    tissue_short = recode(tissue, !!!tissue_name_dict),
-    cell_type_abbrev = recode(
-      cell_type_unified_ensemble,
-      !!!cell_type_abbrev_dict_heatmap
-    ),
-    cell_type_abbrev = factor(
-      cell_type_abbrev,
-      levels = unname(cell_type_abbrev_dict_heatmap)
-    )
-  ) |>
-  heatmap(
-    .row = tissue_short,
-    .column = cell_type_abbrev,
-    .value = c_effect,
-    name = "Effect\nsize",
-    palette_value = circlize::colorRamp2(
-      seq(-1, 1, length.out = 7),
-      scico::scico(7, palette = "vik")
-    ),
-    row_title = NULL,
-    column_title = NULL,
-
-    row_dend_width = grid::unit(3, "mm"),
-    column_dend_height = grid::unit(4, "mm"),
-
-    row_names_gp = grid::gpar(fontsize = 7, fontface = "plain"),
-    column_names_gp = grid::gpar(fontsize = 7, fontface = "plain"),
-    row_title_gp = grid::gpar(fontsize = 8, fontface = "plain"),
-    column_title_gp = grid::gpar(fontsize = 8, fontface = "plain")
-  ) |>
-  layer_point(c_FDR < 0.05, .size = size) |>
-  annotation_bar(
-    NCellsCellType,
-    annotation_label = "log(Cells)",
-    size = bar_size_top,
-    annotation_name_gp = anno_name_gp,
-    axis_param = anno_axis_none,
-    axis = FALSE
-  ) |>
-  annotation_bar(
-    NSamplesCellType,
-    annotation_label = "log(Samples)",
-    size = bar_size_top,
-    annotation_name_gp = anno_name_gp,
-    axis_param = anno_axis_none,
-    axis = FALSE
-  ) |>
-  annotation_bar(
-    NCellsTissue,
-    annotation_label = "log(Cells)",
-    annotation_name_rot = 90,
-    width = bar_size_side,
-    annotation_name_gp = anno_name_gp,
-    axis_param = anno_axis_none,
-    axis = FALSE
-  ) |>
-  annotation_bar(
-    NSamplesTissue,
-    annotation_label = "log(Samples)",
-    annotation_name_rot = 90,
-    width = bar_size_side,
-    annotation_name_gp = anno_name_gp,
-    axis_param = anno_axis_none,
-    axis = FALSE
+#| label: compute-interaction
+INT <- run_model_stages(
+  model_interaction,
+  list(
+    meta = int_stage_meta,
+    tissue_test = function(est, ctx) int_stage_tissue_test(est, ctx, earlier = earlier_decades, later = later_decades),
+    tissue_pred_draws_sex_na = int_stage_tissue_pred_draws_sex_na,
+    lineage_shift = function(est, ctx) int_stage_lineage_shift(est, ctx, old_from = min(later_decades))
+  ),
+  cache_dir, report_seed,
+  stage_files = c(
+    meta = "meta.rds",
+    tissue_test = paste0("tissue_test_", age_group_tag(earlier_decades, later_decades), ".rds"),
+    tissue_pred_draws_sex_na = "tissue_pred_draws_sex_na.rds",
+    lineage_shift = paste0("lineage_shift_", age_group_tag(earlier_decades, later_decades), ".rds")
   )
-
-Plot__Heatmap_Binarised_age
-```
-
-
-# Boxplot of Up and Down cell type
-
-```{r load-predictions}
-
-path_sccomp_age_pred_draws = file.path(path_intermediate("fig2"), "sccomp_age_pred_draws.rds")
-
-if (file.exists(path_sccomp_age_pred_draws)) {
-  pred_draws = readRDS(path_sccomp_age_pred_draws)
-} else {
-  # Load the configured L3 sccomp estimates.
-  est <- readRDS(
-    path_sccomp_estimates("estimates_age_decade___L3___disease_FALSE___immune_only_TRUE.rds")
-  )
-
-  cell_type_col = 'L3'
-  
-  pred_draws =
-    est |>
-    sccomp_predict(
-      formula_composition = ~ age_decade * sex + ethnicity_groups_imputed,
-      new_data =
-        est |>
-        attr("count_data") |>
-        sccomp:::.subset(sample_id) |>
-        distinct(age_decade) |>
-        arrange(age_decade) |>
-        mutate(sex = NA, ethnicity_groups_imputed = NA) |>
-        mutate(sample_id = glue("my_sample_{1:n()}")),
-      number_of_draws = 100,
-      summary_instead_of_draws = FALSE
-    ) |>
-    rename(proportion_mean = proportion) |>
-    mutate(sample_id_original = sample_id) |>
-    unite("sample_id", c(sample_id, .draw), remove = FALSE)
-  
-  saveRDS(pred_draws, file = path_sccomp_age_pred_draws)
-}
-
-path_sccomp_age_adjusted = file.path(path_intermediate("fig2"), "sccomp_age_adjusted.rds")
-
-if (file.exists(path_sccomp_age_adjusted)) {
-  age_adjusted = readRDS(path_sccomp_age_adjusted)
-} else {
-  age_adjusted =
-    est |>
-    sccomp_predict(
-      formula_composition = ~ age_decade * sex + ethnicity_groups_imputed,
-      new_data =
-        est |>
-        attr("count_data") |>
-        sccomp:::.subset(sample_id),
-      number_of_draws = 100,
-      summary_instead_of_draws = FALSE
-    ) |>
-    rename(proportion_mean = proportion) |>
-    mutate(sample_id_original = sample_id) |>
-    unite("sample_id", c(sample_id, .draw), remove = FALSE)
-  
-  saveRDS(age_adjusted, file = path_sccomp_age_adjusted)
-}
-
-```
-
-## upregulated
-
-```{r define-upregulated}
-
-path_binary_test = file.path(path_intermediate("fig2"), "sccomp_binary_test_v2.rds")
-
-binary_test = readRDS(path_binary_test)
-
-prop_upregulated_cell_type_df <- 
-  binary_test %>% 
-  as_tibble() %>% 
-  filter(c_FDR < 0.05 & c_effect > 0) %>% 
-  filter(L3 != 'cytotoxic') %>% 
-  arrange(c_FDR) %>% 
-  head(5) 
-
-prop_upregulated_cell_type <- prop_upregulated_cell_type_df$L3
-
-
-df_up = bind_rows(
-    pred_draws %>%
-      filter(L3 %in% prop_upregulated_cell_type) %>%
-      dplyr::select(sample_id, L3, age_decade, proportion_mean) %>%
-      mutate(version = 'prediction'), 
-    age_adjusted %>% 
-      filter(L3 %in% prop_upregulated_cell_type) %>% 
-      group_by(sample_id, L3, age_decade) %>% 
-      summarise(proportion_mean = mean(proportion, na.rm =T)) %>%
-      ungroup %>% 
-      dplyr::select(sample_id, L3, age_decade, proportion_mean) %>%
-      mutate(version = 'adjusted')
-  ) %>% 
-  mutate(
-    L3_abbrev_base = recode(L3, !!!cell_type_abbrev_dict)
-  ) %>%
-  left_join(
-    prop_upregulated_cell_type_df %>% 
-      dplyr::select(L3, c_FDR),
-    by = "L3"
-  ) %>%
-  mutate(
-    c_FDR = replace_na(c_FDR, 0),
-    # Format FDR for strip title
-    # Use better formatting: scientific notation for very small values, decimal for larger ones
-    # Remove leading zero before decimal point
-    fdr_formatted = case_when(
-      c_FDR == 0 ~ "0",
-      c_FDR < 0.001 ~ gsub("^0\\.", ".", formatC(c_FDR, format = "e", digits = 2)),
-      TRUE ~ gsub("^0\\.", ".", formatC(c_FDR, format = "f", digits = 3))
-    ),
-    # Format strip title: cell type, then FDR (2 lines)
-    L3_abbrev = paste0(L3_abbrev_base, "\n(FDR: ", fdr_formatted, ')')
-  ) %>%
-  # Create factor levels in the specified order
-  {
-    # Get unique L3_abbrev values in the desired order: cd4 th1/th17 em, nkt, granulocyte, cd16 mono, nk
-    desired_order <- c("cd4 th1/th17 em", "nkt", "granulocyte", "cd16 mono", "nk")
-    df_temp <- .
-    unique_levels <- df_temp %>%
-      distinct(L3, L3_abbrev) %>%
-      arrange(match(L3, desired_order)) %>%
-      pull(L3_abbrev)
-    
-    df_temp %>%
-      mutate(L3_abbrev = factor(L3_abbrev, levels = unique_levels)) %>%
-      dplyr::select(-L3_abbrev_base, -fdr_formatted)
-  }
-
-Plot__boxplot_up_cell_type <-
-  df_up %>% 
-  mutate(age_decade = factor(age_decade, levels = as.character(1:10))) %>%
-  ggplot(aes(x = age_decade, y = proportion_mean)) + 
-  
-  # dots for the other version
-  ggbeeswarm::geom_quasirandom(
-    data = . %>% filter(version == "adjusted"),
-    width = 0.3,
-    colour = "grey60",
-    shape  = '.',
-    size   = 0.15,
-    alpha  = 0.6
-  ) +
-  
-  # boxplot for one version only
-  geom_boxplot(
-    aes(fill = version),
-    data = . %>% filter(version == "prediction"),  
-    outlier.shape = NA,
-    alpha = 0.4,
-    linewidth = 0.15,
-    width = 0.7
-  ) +
-  scale_y_continuous(
-    trans = scales::trans_new(
-      name = "asin_sqrt",
-      transform = function(x) asin(sqrt(x)),
-      inverse = function(y) sin(y)^2
-    ),
-    expand = expansion(mult = c(0, 0.05)),
-    labels = function(x) {
-      # Remove leading zero before decimal point
-      gsub("^0\\.", ".", format(x, nsmall = 1))
-    }
-  ) +
-  scale_x_discrete(labels = function(x) x) +
-  guides(fill = 'none') +
-  facet_wrap(
-    ~ L3_abbrev,
-    nrow    = 1,
-    scales  = "free_y"
-  ) +
-  labs(title = '', x = "Age Decade", y = "Proportion Mean (arcsin-sqrt scale)") +
-  theme_multipanel +
-  theme(
-    strip.text.x.top = element_text(margin = margin(0, 0, 0, 0, "mm")),
-    strip.placement = "inside",
-    axis.ticks.x = element_blank(),
-    panel.spacing.x = unit(0, "mm"),
-    panel.spacing.y = unit(0, "mm"),
-    legend.position = "none"
-  ) 
-  
-
-```
-
-```{r fig.width = 10, fig.height = 4, label="boxplot-upregulated"}
-
-print(Plot__boxplot_up_cell_type)
-
-```
-
-## downregulated
-
-```{r define-downregulated}
-prop_downregulated_cell_type_df <- 
-  binary_test %>% 
-  as_tibble() %>% 
-  filter(c_FDR < 0.05 & c_effect < 0) %>% 
-  filter(L3 != 'cytotoxic') %>% 
-  arrange(c_FDR) %>% 
-  head(5) 
-
-prop_downregulated_cell_type <- prop_downregulated_cell_type_df$L3 
-  
-
-df_down = bind_rows(
-    pred_draws %>%
-      filter(L3 %in% prop_downregulated_cell_type) %>%
-      dplyr::select(sample_id, L3, age_decade, proportion_mean) %>%
-      mutate(version = 'prediction'), 
-    age_adjusted %>% 
-      filter(L3 %in% prop_downregulated_cell_type) %>% 
-      group_by(sample_id, L3, age_decade) %>% 
-      summarise(proportion_mean = mean(proportion, na.rm =T)) %>%
-      ungroup %>%  
-      dplyr::select(sample_id, L3, age_decade, proportion_mean) %>%
-      mutate(version = 'adjusted')
-  ) %>% 
-  mutate(
-    L3_abbrev_base = recode(L3, !!!cell_type_abbrev_dict)
-  ) %>%
-  left_join(
-    prop_downregulated_cell_type_df %>% 
-      dplyr::select(L3, c_FDR),
-    by = "L3"
-  ) %>%
-  mutate(
-    c_FDR = replace_na(c_FDR, 0),
-    # Format FDR for strip title
-    # Use better formatting: scientific notation for very small values, decimal for larger ones
-    # Remove leading zero before decimal point
-    fdr_formatted = case_when(
-      c_FDR == 0 ~ "0",
-      c_FDR < 0.001 ~ gsub("^0\\.", ".", formatC(c_FDR, format = "e", digits = 0)),
-      TRUE ~ gsub("^0\\.", ".", formatC(c_FDR, format = "f", digits = 3))
-    ),
-    # Format strip title: cell type, then FDR (2 lines)
-    L3_abbrev = paste0(L3_abbrev_base, "\n(FDR: ", fdr_formatted, ')')
-  ) %>%
-  # Create factor levels in the specified order
-  {
-    # Get unique L3_abbrev values in the desired order
-    desired_order <- c("cd8 naive", "cd4 naive", "b naive", "plasma", "b memory")
-    df_temp <- .
-    unique_levels <- df_temp %>%
-      distinct(L3, L3_abbrev) %>%
-      arrange(match(L3, desired_order)) %>%
-      pull(L3_abbrev)
-    
-    df_temp %>%
-      mutate(L3_abbrev = factor(L3_abbrev, levels = unique_levels)) %>%
-      dplyr::select(-L3_abbrev_base, -fdr_formatted)
-  }
-
-Plot__boxplot_down_cell_type <-
-  df_down %>% 
-  mutate(age_decade = factor(age_decade, levels = as.character(1:10))) %>%
-  ggplot(aes(x = age_decade, y = proportion_mean)) + 
-  
-  # dots for the other version
-  ggbeeswarm::geom_quasirandom(
-    data = . %>% filter(version == "adjusted"),
-    width = 0.3,
-    colour = "grey60",
-    shape  = '.',
-    size   = 0.15,
-    alpha  = 0.6
-  ) +
-  
-  # boxplot for one version only
-  geom_boxplot(
-    aes(fill = version),
-    data = . %>% filter(version == "prediction"),  
-    outlier.shape = NA,
-    alpha = 0.4,
-    linewidth = 0.15,
-    width = 0.7
-  ) +
-  scale_fill_manual(values = c("prediction" = "#ADD8E6")) +
-  scale_y_continuous(
-    trans = scales::trans_new(
-      name = "asin_sqrt",
-      transform = function(x) asin(sqrt(x)),
-      inverse = function(y) sin(y)^2
-    ),
-    expand = expansion(mult = c(0, 0.05)),
-    labels = function(x) {
-      # Remove leading zero before decimal point
-      gsub("^0\\.", ".", format(x, nsmall = 1))
-    }
-  ) +
-  scale_x_discrete(labels = function(x) x) +
-  guides(fill = 'none') +
-  facet_wrap(
-    ~ L3_abbrev,
-    nrow    = 1,
-    scales  = "free_y"
-  ) +
-  labs(title = '', x = "Age Decade", y = "Proportion Mean (arcsin-sqrt scale)") +
-  theme_multipanel +
-  theme(
-    strip.text.x.top = element_text(margin = margin(0, 0, 0, 0, "mm")),
-    strip.placement = "inside",
-    axis.ticks.x = element_blank(),
-    panel.spacing.x = unit(0, "mm"),
-    panel.spacing.y = unit(0, "mm"),
-    legend.position = "none"
-  ) 
-  
-```
-
-```{r fig.width = 10, fig.height = 4, label="boxplot-downregulated"}
-print(Plot__boxplot_down_cell_type)
-```
-
-# Line chart
-
-```{r}
-#| label: sccomp_prediction
-
-path_sccomp_prediction = file.path(path_intermediate("fig2"), "sccomp_prediction____age_decade___L3___disease_FALSE___immune_only_TRUE.rds")
-
-if (file.exists(path_sccomp_prediction)) {
-  sccomp_df = readRDS(path_sccomp_prediction)
-} else {
-  # Load the configured L3 sccomp estimates.
-  est <- readRDS(
-    path_sccomp_estimates("estimates_age_decade___L3___disease_FALSE___immune_only_TRUE.rds")
-  )
-
-  cell_type_col = 'L3'
-  
-  new_df = est %>%  attr("count_data") 
-  new_df$disease_groups___altered = NA
-  new_df$ethnicity_groups_imputed = NA
-  new_df$assay_groups___altered = NA
-  new_df$dataset_id___altered = NA
-  new_df$sex = NA
-  new_df = new_df %>% dplyr::select(-!!cell_type_col) %>% dplyr::select(-n) %>% distinct()
-  
-  sccomp_df = sccomp_predict(
-    est, 
-    new_data = new_df,
-    formula_composition = ~ 1 + age_decade + sex + age_decade:sex + ethnicity_groups_imputed + assay_groups___altered  + ( 1 + age_decade + sex + age_decade:sex + ethnicity_groups_imputed | tissue_groups),
-    number_of_draws = 100,
-    summary_instead_of_draws = F
-  ) |>
-    dplyr::rename(cell_type_unified_ensemble = !!sym(cell_type_col))
-  
-  saveRDS(sccomp_df, file = path_sccomp_prediction)
-}
+)
 ```
 
 ```{r}
-#| label: create plasma line chart
-
-transform_fn = \(x) x
-
-x = 'plasma'
-age_bins_all = c("1", "2", "3", "4", "5", "6", "7", "8", '9', '10')
-
-tissue_groups_of_interest <-
-  sccomp_df %>%
-  filter(cell_type_unified_ensemble == x) %>%
-  distinct(tissue_groups, age_decade) %>% group_by(tissue_groups) %>% count(tissue_groups) %>% filter(n > 3)  %>% pull(tissue_groups)
-
-# Prepare c_FDR data for age_decade 5
-c_fdr_data <- effect_by_tissue_fixed_plus_random |>
-  as_tibble() |>
-  filter(cell_type_unified_ensemble == x) |>
-  dplyr::select(tissue, cell_type_unified_ensemble, c_FDR, c_effect) |>
-  mutate(
-    tissue_groups = tissue,
-    size = -log10(c_FDR),
-    significant = c_FDR < 0.05,
-    tissue_groups_short = recode(tissue_groups, !!!tissue_name_dict),
-    age_decade = "5"
-  ) 
-
-# Prepare data for the plot
-plot_data <- sccomp_df |>
-  filter(
-    tissue_groups %in% tissue_groups_of_interest,
-    cell_type_unified_ensemble == x
-  ) |>
-  mutate(
-    age_decade = factor(age_decade, age_bins_all),
-    proportion_mean = transform_fn(proportion_mean),
-    proportion_lower = transform_fn(proportion_lower),
-    proportion_upper = transform_fn(proportion_upper),
-    # Apply shortened tissue names using the same dictionary
-    tissue_groups_short = recode(tissue_groups, !!!tissue_name_dict),
-    tissue_groups_short = factor(
-      tissue_groups_short,
-      levels = c(setdiff(unique(tissue_groups_short), "Large intestine"), "Large intestine")
-    )
+#| label: compute-random-effect
+RE <- run_model_stages(
+  model_random_effect,
+  list(
+    meta = re_stage_meta,
+    body_test_sexavg = function(est, ctx) re_stage_body_test(est, ctx, earlier = earlier_decades, later = later_decades),
+    body_pred = re_stage_body_pred,
+    body_dots = re_stage_body_dots,
+    body_adjusted = re_stage_body_adjusted
+  ),
+  cache_dir, report_seed,
+  stage_files = c(
+    meta = "meta.rds",
+    body_test_sexavg = paste0("body_test_sexavg_", age_group_tag(earlier_decades, later_decades), ".rds"),
+    body_pred = "body_pred.rds",
+    body_dots = "body_dots.rds",
+    body_adjusted = "body_adjusted.rds"
   )
+)
+```
 
-# Prepare points data for age_decade 5 (only significant)
-# Start with c_fdr_data for all significant tissues, then get proportion_mean
-# For tissues without data at age_decade 5, interpolate from nearby age_decades
-points_data <- c_fdr_data |>
-  filter(
-    tissue_groups %in% tissue_groups_of_interest,
-    cell_type_unified_ensemble == x
-  ) %>% 
-  filter(significant == TRUE) |>
-  left_join(
-    plot_data |>
-      filter(age_decade == "5") |>
-      dplyr::select(tissue_groups, cell_type_unified_ensemble, proportion_mean),
-    by = c("tissue_groups", "cell_type_unified_ensemble")
-  ) %>% distinct()
+```{r}
+#| label: provenance
+model_row <- function(path, meta, role) {
+  info <- file.info(path)
+  st <- meta$sample_table
+  tibble(Role = role, `Model file` = basename(path), `Cache folder` = model_tag(path),
+         `Size (GB)` = round(info$size / 1e9, 2), Modified = format(info$mtime, "%Y-%m-%d %H:%M"),
+         `Composition formula` = meta$formula_composition,
+         `Chains x draws` = sprintf("%d x %d", meta$chains, meta$iter_sampling),
+         Samples = n_of(nrow(st)), Tissues = n_distinct(st$tissue_groups))
+}
+bind_rows(model_row(model_interaction, INT$meta, "interaction (tissue level)"),
+          model_row(model_random_effect, RE$meta, "random effect (body level)")) |>
+  t() |> as.data.frame() |> setNames(c("interaction", "random effect")) |>
+  kbl(caption = sprintf("Fitted models; post-processed with sccomp %s (%s)", sccomp_build$version, substr(sccomp_build$sha, 1, 7)))
 
-# Calculate interpolation values for tissues missing data at age_decade 5
-interp_values <- points_data |>
-  filter(is.na(proportion_mean)) |>
-  distinct(tissue_groups, cell_type_unified_ensemble) |>
-   rowwise() |>
-   mutate(
-     row_tissue = tissue_groups,
-     row_cell = cell_type_unified_ensemble,
-     interp_value = {
-       tissue_data <- plot_data |>
-         filter(
-           tissue_groups == row_tissue,
-           cell_type_unified_ensemble == row_cell
-         ) |>
-         arrange(as.numeric(age_decade))
-      
-      if (nrow(tissue_data) > 0) {
-        ages <- as.numeric(tissue_data$age_decade)
-        values <- tissue_data$proportion_mean
-        
-        # Find closest younger age (age < 5)
-        younger_idx <- which(ages < 5)
-        younger_age <- if (length(younger_idx) > 0) max(ages[younger_idx]) else NULL
-        younger_value <- if (!is.null(younger_age)) values[ages == younger_age][1] else NULL
-        
-        # Find closest older age (age > 5)
-        older_idx <- which(ages > 5)
-        older_age <- if (length(older_idx) > 0) min(ages[older_idx]) else NULL
-        older_value <- if (!is.null(older_age)) values[ages == older_age][1] else NULL
-        
-        # Linear interpolation between the two closest points
-        if (!is.null(younger_age) && !is.null(older_age)) {
-          # Linear interpolation: y = y1 + (y2 - y1) * (x - x1) / (x2 - x1)
-          younger_value + (older_value - younger_value) * (5 - younger_age) / (older_age - younger_age)
-        } else {
-          NA_real_
-        }
-      } else {
-        NA_real_
-      }
-     }
-   ) |>
-   ungroup() |>
-   select(-row_tissue, -row_cell)
+same_samples <- setequal(INT$meta$sample_table$sample_id, RE$meta$sample_table$sample_id)
+```
 
-# Join interpolation values back and update proportion_mean
-points_data <- points_data |>
-  left_join(
-    interp_values |>
-      dplyr::select(tissue_groups, cell_type_unified_ensemble, interp_value),
-    by = c("tissue_groups", "cell_type_unified_ensemble")
-  ) |>
+The two models `r if (same_samples) "were fitted to the same samples" else "were fitted to **different samples**; check that the pairing is intended"` (`r n_of(nrow(INT$meta$sample_table))` and `r n_of(nrow(RE$meta$sample_table))`. Reference levels are decade `r reference_decade` and female in both models, and adipose tissue in the interaction model.
+
+**Contrasts (age-50 split).** All age contrasts compare decades `r paste(earlier_decades, collapse = ", ")` with decades `r paste(later_decades, collapse = ", ")`, with each decade weighted equally; reference decade `r reference_decade` enters the early side as zero.
+
+* **Body level:** sex-averaged mean of later decades minus mean of earlier decades (same sccomp contrast machinery as the revised figure, with `earlier` / `later` passed to the stage).
+* **Tissue level:** per tissue and sex, the same split using observed decades in that tissue × sex cell; population trend is the mean of testable sex-specific contrasts when both are available.
+* pH0 and FDR follow sccomp: threshold 0.1 on the unconstrained scale; FDR within each contrast across cell types (tissue) or cell types (body).
+
+# Donor age distribution and tissue eligibility
+
+Tissue-level age-contrast panels retain the fixed chronological boundary after decade 5 (age 50 years): earlier = decades `r paste(tissue_eligibility_config$earlier_decades, collapse = "–")`, later = decades `r paste(tissue_eligibility_config$later_decades, collapse = "–")`. Adaptive tissue-specific boundaries are not used.
+
+A tissue is eligible for downstream tissue-level age-contrast analysis only if **both** of the following hold (from fitted interaction-model `count_data` + donor map; independent of posterior effects and FDR):
+
+1. **Donor replication.** \(\min(N_E, N_L) \ge `r tissue_eligibility_config$min_donors_per_group`\) unique donors per age group (&lt;50 vs ≥50 years).
+2. **Age balance.** Smaller-group donor proportion \(B_t = \min(N_E,N_L)/(N_E+N_L) \ge `r tissue_eligibility_config$min_group_proportion`\).
+
+Body-level panels keep the original random-effect estimand and are not filtered by tissue eligibility.
+
+```{r}
+#| label: tissue-eligibility-prep
+count_data_int <- load_interaction_count_data(model_interaction, cache_dir)
+donor_map <- load_sample_donor_map(cache_dir, sample_ids = count_data_int$sample_id)
+age_cache <- file.path(cache_dir, "sample_age_years_hca_2024_2025.rds")
+ages_by_sample <- sample_age_years(
+  unique(count_data_int$sample_id),
+  cache_path = age_cache,
+)
+
+# Verify decade encoding matches ceiling(age_years / 10)
+age_enc_check <- count_data_int |>
+  distinct(sample_id, age_decade) |>
+  left_join(ages_by_sample, by = "sample_id") |>
   mutate(
-    proportion_mean = if_else(is.na(proportion_mean), interp_value, proportion_mean)
-  ) |>
-  dplyr::select(-interp_value) |>
-  filter(!is.na(proportion_mean))
+    decade = as.integer(as.character(age_decade)),
+    decade_from_age = ceiling(age_years / 10)
+  )
+age_enc_mismatch <- sum(
+  !is.na(age_enc_check$decade) & !is.na(age_enc_check$decade_from_age) &
+    age_enc_check$decade != age_enc_check$decade_from_age
+)
 
-plot_data <-
-  plot_data %>% 
-  mutate(significant = tissue_groups %in% (points_data %>% filter(significant) %>% pull(tissue_groups))) %>%
-  # sccomp returns one identical prediction row per source sample. Collapse to
-  # the unique tissue-by-age estimate actually represented by each trajectory,
-  # while retaining the cohort size for the supplementary table.
-  group_by(
-    tissue_groups, tissue_groups_short, cell_type_unified_ensemble,
-    age_decade, significant
-  ) %>%
+donor_prep <- prepare_tissue_donor_ages(
+  count_data_int, donor_map, ages_by_sample, decade_max = 10L
+)
+
+donor_boundary <- max(tissue_eligibility_config$earlier_decades)
+stopifnot(identical(as.integer(donor_boundary), 5L))
+
+donor_distribution <- donor_prep$donor_table |>
+  mutate(
+    age_group = if_else(
+      decade %in% tissue_eligibility_config$earlier_decades, "earlier",
+      if_else(decade %in% tissue_eligibility_config$later_decades, "later", NA_character_)
+    )
+  ) |>
+  filter(!is.na(age_group)) |>
+  count(tissue_groups, age_group, name = "n_donors") |>
+  tidyr::complete(
+    tissue_groups = unique(donor_prep$donor_table$tissue_groups),
+    age_group = c("earlier", "later"),
+    fill = list(n_donors = 0L)
+  ) |>
+  tidyr::pivot_wider(names_from = age_group, values_from = n_donors, values_fill = 0L) |>
+  rename(tissue = tissue_groups) |>
+  mutate(
+    n_donors_early = as.integer(earlier),
+    n_donors_late = as.integer(later),
+    n_donors_total = n_donors_early + n_donors_late,
+    prop_donors_early = if_else(n_donors_total > 0, n_donors_early / n_donors_total, NA_real_),
+    prop_donors_late = if_else(n_donors_total > 0, n_donors_late / n_donors_total, NA_real_),
+    min_group_donors = pmin(n_donors_early, n_donors_late),
+    min_group_proportion = if_else(
+      n_donors_total > 0, min_group_donors / n_donors_total, NA_real_
+    ),
+    pass_min_donors = min_group_donors >= tissue_eligibility_config$min_donors_per_group,
+    pass_balance = min_group_proportion >= tissue_eligibility_config$min_group_proportion,
+    pass_donor_balance = coalesce(pass_min_donors & pass_balance, FALSE),
+    eligible = pass_donor_balance,
+    exclusion_reason = case_when(
+      eligible ~ NA_character_,
+      !pass_min_donors & !pass_balance ~ "Fails both donor+balance criteria",
+      !pass_min_donors ~ "Fails minimum donor criterion",
+      !pass_balance ~ "Fails balance criterion",
+      TRUE ~ "Fails eligibility"
+    )
+  ) |>
+  select(
+    tissue, n_donors_total, n_donors_early, n_donors_late,
+    prop_donors_early, prop_donors_late, min_group_donors, min_group_proportion,
+    pass_min_donors, pass_balance, pass_donor_balance, eligible, exclusion_reason
+  ) |>
+  arrange(desc(n_donors_total), tissue)
+
+all_tissues <- sort(unique(as.character(INT$meta$sample_table$tissue_groups)))
+
+tissue_eligibility <- tibble(tissue = all_tissues) |>
+  left_join(donor_distribution, by = "tissue") |>
+  mutate(
+    across(
+      c(n_donors_total, n_donors_early, n_donors_late, min_group_donors),
+      ~ coalesce(.x, 0L)
+    ),
+    across(c(prop_donors_early, prop_donors_late, min_group_proportion), ~ coalesce(.x, 0)),
+    pass_min_donors = coalesce(pass_min_donors, FALSE),
+    pass_balance = coalesce(pass_balance, FALSE),
+    pass_donor_balance = coalesce(pass_donor_balance, FALSE),
+    eligible = coalesce(eligible, FALSE),
+    exclusion_reason = if_else(
+      eligible, NA_character_,
+      coalesce(exclusion_reason, "Fails eligibility")
+    )
+  ) |>
+  arrange(desc(n_donors_total), tissue)
+
+eligible_tissues <- tissue_eligibility |> filter(eligible) |> pull(tissue)
+excluded_tissues <- tissue_eligibility |> filter(!eligible) |> pull(tissue)
+
+stopifnot(age_enc_mismatch == 0L)
+```
+
+Decade encoding in the fitted model matches `ceiling(age_years / 10)` (`r age_enc_mismatch` mismatches among samples with both values). Donor keys are `dataset_id::donor_id`; decades outside 1–10 are excluded (`r n_of(n_distinct(donor_prep$excluded_invalid_decade$sample_id))` samples).
+
+# Panel A — Age distribution across tissues
+
+```{r}
+#| label: panel-a
+#| fig-width: 3
+#| fig-height: 2.4
+# Chronological age (years) per donor; decades 1–10 retained only for tissue ordering /
+# eligibility alignment with the rest of the figure.
+age_points <- INT$meta$sample_table |>
+  filter(tissue_groups %in% eligible_tissues) |>
+  mutate(decade = as.integer(as.character(age_decade))) |>
+  filter(decade >= 1L, decade <= 10L) |>
+  left_join(ages_by_sample, by = "sample_id") |>
+  left_join(donor_map, by = "sample_id") |>
+  mutate(donor_key = donor_key_from(dataset_id___altered, donor_id)) |>
+  filter(!is.na(age_years), !is.na(donor_key)) |>
+  group_by(tissue_groups, donor_key) |>
   summarise(
-    n_source_rows = n(),
-    n_samples = n_distinct(sample_id),
-    proportion_mean = first(proportion_mean),
-    proportion_lower = first(proportion_lower),
-    proportion_upper = first(proportion_upper),
+    age_years = median(age_years),
+    decade = as.integer(round(median(decade))),
     .groups = "drop"
   )
 
-Plot__plasma_line_chart <-
-  plot_data |>
-  ggplot() +
-  geom_point(aes(x = age_decade, y = proportion_mean), shape = NA) +
-  geom_line(
-    aes(x = as.numeric(age_decade), y = proportion_mean, colour = significant), 
-    show.legend = FALSE, linewidth = 0.15
+age_summary <- age_points |>
+  group_by(tissue_groups) |>
+  summarise(
+    n_donors = n(),
+    min_age = min(age_years),
+    max_age = max(age_years),
+    median_age = median(age_years),
+    min_decade = min(decade),
+    max_decade = max(decade),
+    median_decade = median(decade),
+    .groups = "drop"
+  ) |>
+  arrange(desc(median_age), desc(max_age)) |>
+  mutate(tissue_short = factor(short_tissue(tissue_groups), short_tissue(tissue_groups)))
+
+age_points <- age_points |>
+  mutate(tissue_short = factor(short_tissue(tissue_groups), levels = levels(age_summary$tissue_short)))
+
+Plot__A <- age_points |>
+  ggplot(aes(tissue_short, age_years)) +
+  geom_violin(
+    scale = "width", width = 0.9, alpha = 0.55, linewidth = 0.15,
+    fill = "grey80", colour = "grey40", show.legend = FALSE
   ) +
-  geom_ribbon(aes(x = as.numeric(age_decade), ymin = proportion_lower, ymax = proportion_upper), colour = NA, alpha = 0.1, fill = "grey80") +
-  scale_size_continuous(range = c(0.5, 2), guide = guide_legend(title = "-log10(FDR)")) +
-  scale_y_continuous(
-    trans = scales::trans_new(
-      name = "asin_sqrt",
-      transform = function(x) asin(sqrt(x)),
-      inverse = function(y) sin(y)^2
-    ),
-    expand = expansion(mult = c(0, 0.05)),
-    labels = function(x) {
-      # Remove leading zero before decimal point
-      gsub("^0\\.", ".", format(x, nsmall = 1))
-    }
-  ) + 
-  scale_colour_manual(values = c(
-      "TRUE" = "#B24A3B",
-      "FALSE" = "black"
-    ), guide = guide_legend(override.aes = list(alpha = 1))) +
-  labs(x = "Age decade", y = "Proportion Mean (arcsin-sqrt scale)") +
-  ggh4x::facet_wrap2(~ tissue_groups_short, ncol = 6, scales = 'free_y', axes = "margins") +
-  theme_multipanel +
+  ggbeeswarm::geom_quasirandom(
+    # Same solid-circle format as Panel C jitter (pch 16, stroke 0); keep Panel A size.
+    size = 0.25, alpha = 0.45, width = 0.18, shape = 16, stroke = 0,
+    colour = "grey35", show.legend = FALSE
+  ) +
+  scale_y_continuous(breaks = seq(0, 100, by = 20)) +
+  labs(x = NULL, y = "Age (years)") +
   theme(
-    legend.position = "bottom",
-    axis.ticks.x.bottom = element_blank(),
-    axis.text.x = element_text(angle = 0, hjust = 1)
+    axis.text.x = element_text(angle = 90, vjust = 0.5, hjust = 1, size = 5.5),
+    panel.spacing = unit(0, "pt"),
+    plot.margin = margin(0, 0, 0, 0, "pt"),
+    axis.title.x.bottom = element_blank(),
+    legend.position = "none"
   )
-
+Plot__A
 ```
 
-```{r fig.width=15, fig.height=12}
-#| label: plot plasma line chart
+**Model and formula.** No model estimate: chronological donor ages (`age_years` from cellNexus / HCA metadata, joined to interaction-model samples) for eligible tissues.
 
-Plot__plasma_line_chart
+Neutral grey violin + individual donor points show the age-in-years distribution per tissue. Panel A shows eligible tissues only (`r nrow(age_summary)` of `r length(all_tissues)` tissues), ordered by median age.
+
+```{r}
+#| label: panel-a-table
+age_summary |>
+  transmute(tissue = tissue_groups, n_donors, min_age, max_age, median_age, min_decade, max_decade, median_decade) |>
+  kbl(digits = 1, caption = "Observed donor ages (years) per tissue (interaction model samples + age_years map)")
 ```
 
-# Supplementary tables
+# Panel B — Body-level composition changes
 
-Export plot statistics from ggplot / heatmap `@data` slots for all Fig 2 panels.
+```{r}
+#| label: panel-b
+#| fig-width: 2.6
+#| fig-height: 2.4
+body_stats <- RE$body_test_sexavg$stats |> filter(L3 != "cytotoxic")
+volcano_df <- body_stats |>
+  mutate(
+    FDR_plot = fdr_floor(FDR),
+    antigen_class = case_when(
+      L3 %in% antigen_naive ~ "Antigen-naive",
+      L3 %in% antigen_experienced ~ "Antigen-experienced",
+      TRUE ~ "Other"
+    ),
+    significant = FDR < 0.05,
+    label = if_else(significant, short_cell(L3), NA_character_)
+  )
+set.seed(1)
+Plot__B <- volcano_df |>
+  ggplot(aes(effect, FDR_plot)) +
+  geom_hline(yintercept = 0.05, linetype = "dashed", colour = "grey40", linewidth = 0.2) +
+  geom_vline(xintercept = 0, colour = "grey85", linewidth = 0.2) +
+  geom_point(aes(colour = antigen_class, size = significant), alpha = 0.7) +
+  geom_text_repel(aes(label = label), size = 5 / .pt, segment.size = 0.15, min.segment.length = 0.2,
+                  box.padding = 0.15, point.padding = 0.1, max.overlaps = Inf, na.rm = TRUE) +
+  scale_x_continuous(trans = signed_sqrt_trans) +
+  scale_y_fdr() +
+  scale_colour_manual(
+    values = antigen_colours,
+    breaks = c("Antigen-experienced", "Antigen-naive", "Other"),
+    name = "Cell type"
+  ) +
+  scale_size_manual(values = c(`FALSE` = 0.5, `TRUE` = 1.3), guide = "none") +
+  guides(colour = guide_legend(nrow = 1, override.aes = list(shape = 16, size = 2.5, alpha = 1))) +
+  labs(x = "Composition change", y = "FDR (inverse log scale)") +
+  theme(panel.spacing = unit(0, "pt"), plot.margin = margin(0, 0, 0, 0, "pt"))
+Plot__B
+```
 
-```{r export-supplementary-tables}
-message(
-  "Panel caches updated. Run `Rscript report/build_supplementary_workbooks.R` ",
-  "to rebuild the split-tab workbooks with separate plot-data, summary and test sheets."
+**Model and formula.** Random-effect model, fitted `r code(RE$meta$formula_composition)`. Contrast: decades `r paste(later_decades, collapse = "-")` versus `r paste(earlier_decades, collapse = "-")`, sex-averaged; sccomp syntax `r code(RE$body_test_sexavg$contrast)`.
+
+```{r}
+#| label: panel-b-table
+body_stats |>
+  mutate(antigen_class = case_when(
+    L3 %in% antigen_naive ~ "Antigen-naive",
+    L3 %in% antigen_experienced ~ "Antigen-experienced",
+    TRUE ~ "Other"
+  )) |>
+  arrange(FDR) |>
+  transmute(L3, antigen_class, effect, lower, upper, FDR, rhat, ess_bulk) |>
+  kbl(caption = "Body-level age-50 contrast per cell type (random-effect model)")
+```
+
+# Panel C — Body-level age trajectories
+
+```{r}
+#| label: panel-c-setup
+#| include: false
+roster_sig <- function(dir) {
+  body_stats |>
+    filter(FDR < 0.05, if (dir == "up") effect > 0 else effect < 0) |>
+    arrange(FDR, desc(abs(effect)))
+}
+roster_up <- roster_sig("up")
+roster_down <- roster_sig("down")
+# Reinstate CD4 naive in the decreasing row (lost FDR < 0.05 under age-50);
+# starred in the strip title to mark the exception.
+roster_starred_L3 <- character()
+cd4_naive_row <- body_stats |> filter(L3 == "cd4 naive", effect < 0)
+if (nrow(cd4_naive_row) == 1L && !"cd4 naive" %in% roster_down$L3) {
+  roster_down <- bind_rows(roster_down, cd4_naive_row) |>
+    arrange(FDR, desc(abs(effect)))
+  roster_starred_L3 <- "cd4 naive"
+}
+stopifnot(nrow(roster_up) + nrow(roster_down) > 0L)
+ncol_trajectory <- max(nrow(roster_up), nrow(roster_down), 1L)
+
+# Display-only: pool decades >= 9 into one x-bin ("9+"). Contrasts stay 1-5 vs 6-10.
+decade_display_bin <- function(decade, merge_from = 9L) {
+  d <- as.integer(decade)
+  ifelse(d >= merge_from, paste0(merge_from, "+"), as.character(d))
+}
+
+plot_trajectory <- function(roster_up, roster_down, dots_df,
+                              lims_from = c("box", "box_and_dots", "free"),
+                              ylab = "Proportion", ncol = ncol_trajectory, point_size = 0.2,
+                              cap_q = 0.90, starred_L3 = roster_starred_L3,
+                              merge_decade_from = 9L) {
+  lims_from <- match.arg(lims_from)
+  strip_lab <- function(L3, FDR) {
+    star <- ifelse(L3 %in% starred_L3, "*", "")
+    sprintf("%s%s (FDR %s)", short_cell(L3), star, fmt_fdr(FDR))
+  }
+  strips <- bind_rows(
+    roster_up |> mutate(fill = "#F8766D"),
+    roster_down |> mutate(fill = "#ADD8E6")
+  ) |>
+    mutate(strip = factor(strip_lab(L3, FDR), strip_lab(L3, FDR)))
+  raw_decs <- sort(unique(as.integer(RE$body_pred$decade)))
+  merge_lab <- paste0(merge_decade_from, "+")
+  dec_levels <- c(as.character(raw_decs[raw_decs < merge_decade_from]), merge_lab)
+  box <- RE$body_pred |> inner_join(strips |> select(L3, strip, fill), by = "L3") |>
+    mutate(decade = factor(decade_display_bin(decade, merge_decade_from), levels = dec_levels))
+  dots <- dots_df |> inner_join(strips |> select(L3, strip), by = "L3") |>
+    mutate(decade = factor(decade_display_bin(decade, merge_decade_from), levels = dec_levels))
+  if (!is.null(cap_q)) {
+    dots <- dots |>
+      group_by(L3) |>
+      mutate(proportion = pmin(proportion, quantile(proportion, cap_q, na.rm = TRUE))) |>
+      ungroup()
+  }
+  # Solid circles (pch 16). Do not use shape="." — on pdf()/Helvetica it draws
+  # as square pixels, which is what looked wrong in Illustrator.
+  dots_layer <- ggbeeswarm::geom_quasirandom(
+    data = dots, width = 0.3, colour = "grey60", shape = 16,
+    size = point_size, alpha = 0.65, stroke = 0
+  )
+  p <- ggplot(mapping = aes(decade, proportion)) +
+    dots_layer +
+    geom_boxplot(data = box, aes(fill = fill), outlier.shape = NA, alpha = 0.5, linewidth = 0.15, width = 0.7) +
+    scale_fill_identity() +
+    facet_wrap2(~strip, ncol = ncol, scales = "free_y", axes = "y", strip = strip_vanilla(clip = "off")) +
+    scale_x_discrete(drop = FALSE) +
+    labs(x = "Age decade", y = ylab) +
+    theme(
+      panel.spacing.x = unit(4, "pt"),
+      panel.spacing.y = unit(6, "pt"),
+      plot.margin = margin(0, 1, 0, 0, "pt"),
+      strip.text = element_text(size = 5.5, margin = margin(t = 0.5, b = 1.5, unit = "pt"), lineheight = 0.9)
+    )
+  lims_box <- box |>
+    group_by(strip, decade) |>
+    summarise(lo = boxplot.stats(proportion)$stats[1], hi = boxplot.stats(proportion)$stats[5], .groups = "drop")
+  lims_dots <- dots |>
+    group_by(strip, decade) |>
+    summarise(lo = min(proportion, na.rm = TRUE), hi = max(proportion, na.rm = TRUE), .groups = "drop")
+  if (lims_from == "box") {
+    lims <- lims_box |>
+      group_by(strip) |>
+      summarise(lo = asin(sqrt(max(min(lo), 0))), hi = asin(sqrt(max(hi))), .groups = "drop")
+    expand_y <- expansion(mult = 0)
+    pad_frac <- 0.15
+  } else {
+    lims <- bind_rows(lims_box, lims_dots) |>
+      group_by(strip) |>
+      summarise(lo = asin(sqrt(max(min(lo), 0))), hi = asin(sqrt(max(hi))), .groups = "drop")
+    expand_y <- if (lims_from == "free") expansion(mult = c(0, 0.05)) else expansion(mult = 0)
+    pad_frac <- if (lims_from == "free") 0 else 0.15
+  }
+  lims <- lims |>
+    mutate(pad = pad_frac * pmax(hi - lo, 0.01), lo = sin(pmax(lo - pad, 0))^2, hi = sin(pmin(hi + pad, pi / 2))^2)
+  y_scales <- map(seq_len(nrow(lims)), function(i) {
+    rlang::new_formula(rlang::expr(strip == !!as.character(lims$strip[i])),
+                       scale_y_continuous(trans = asin_sqrt_trans, limits = c(lims$lo[i], lims$hi[i]),
+                                          labels = drop_lead_zero, oob = scales::oob_keep, expand = expand_y))
+  })
+  p + facetted_pos_scales(y = y_scales)
+}
+
+# Adjusted sample-level proportions for Panel C jitter
+# (sccomp_remove_unwanted_effects keeping age × sex + ethnicity).
+dots_adj <- RE$body_adjusted |>
+  transmute(
+    sample_id, L3, decade, sex, tissue_groups,
+    proportion = pmin(pmax(adjusted_proportion, 0), 1)
+  )
+```
+
+Boxes: `sccomp_predict` on decades with sex and ethnicity averaged (`RE$body_pred`). Grey circles: sample-level proportions from `sccomp_remove_unwanted_effects` (`RE$body_adjusted`; keeps age × sex + ethnicity, removes assay/dataset/tissue). **Display only:** decades ≥9 are pooled into a single x-bin labelled `9+` (posterior draws and adjusted samples from decades 9, 10, … share that bin); age-50 contrasts remain decades 1–5 vs 6–10. Adjusted jitter values are clipped to \[0, 1\] and capped per cell type at the **90th percentile** (`cap_q = 0.90`); box summaries are uncapped. Cell types: body-level FDR &lt; 0.05 under the age-50 contrast (`r sum(roster_up$FDR < 0.05)` increasing, `r sum(roster_down$FDR < 0.05)` decreasing), plus CD4 naive* in the decreasing row (FDR `r fmt_fdr(cd4_naive_row$FDR)` under age-50; starred because it no longer meets FDR &lt; 0.05). Layout uses `ncol = max(n_up, n_down, 1)`.
+
+```{r}
+#| label: panel-c
+#| fig-width: 5
+#| fig-height: 2.8
+Plot__C <- plot_trajectory(
+  roster_up, roster_down, dots_adj,
+  lims_from = "box_and_dots", ylab = "Proportion (adjusted)", cap_q = 0.90
+)
+Plot__C
+```
+
+# Panel D — Myeloid–lymphoid polarisation
+
+```{r}
+#| label: panel-d-functions
+#| include: false
+# Both facets use the male outline (left = lymphoid increase; right = myeloid increase).
+# Manual overrides: cardiovascular -> heart; female reproductive -> uterus.
+organ_map <- c(
+  "adipose tissue" = "adipose_tissue", "blood" = "leukocyte", "bone marrow" = "bone_marrow",
+  "brainstem and cerebellar structures" = "cerebellum", "breast" = "breast",
+  "cardiovascular system" = "heart",
+  "cerebral lobes and cortical areas" = "brain", "endocrine system" = "pituitary_gland",
+  "female reproductive system" = "uterus", "integumentary system (skin)" = "skin",
+  "large intestine" = "colon", "liver" = "liver", "lymphatic system" = "lymph_node",
+  "nasal, oral, and pharyngeal regions" = "nasal_pharynx", "oesophagus" = "esophagus",
+  "pancreas" = "pancreas", "prostate" = "prostate", "renal system" = "kidney",
+  "respiratory system" = "lung", "sensory-related structures" = "eye",
+  "small intestine" = "small_intestine", "spleen" = "spleen", "stomach" = "stomach",
+  "thymus" = "thymus", "trachea" = "trachea"
+)
+data("hgMale_key", package = "gganatogram")
+data("hgFemale_key", package = "gganatogram")
+anatogram_organs_male <- unique(hgMale_key$organ)
+anatogram_organs_female <- unique(hgFemale_key$organ)
+# gganatogram has no native "eye"; place synthetic ellipses beside the nose.
+make_eye_overlay <- function(value) {
+  ellipse_poly <- function(cx, cy, rx, ry, id, n = 48) {
+    th <- seq(0, 2 * pi, length.out = n + 1L)[-1L]
+    tibble(id = id, x = cx + rx * cos(th), y = cy + ry * sin(th))
+  }
+  bind_rows(
+    ellipse_poly(50.6, -11.2, 1.6, 0.95, "eye_L"),
+    ellipse_poly(56.0, -11.2, 1.6, 0.95, "eye_R")
+  ) |>
+    mutate(value = value, organ = "eye")
+}
+
+anatogram_data <- function(ls) {
+  df <- ls$lineage_stats |>
+    left_join(ls$contrast_stats |> select(tissue_groups, c_delta, contrast_FDR = FDR), by = "tissue_groups") |>
+    mutate(organ = unname(organ_map[tissue_groups])) |>
+    filter(!is.na(organ)) |>
+    rename(value = c_effect)
+  df |>
+    distinct(tissue_groups, organ, lineage, value, c_delta, contrast_FDR) |>
+    pivot_wider(names_from = lineage, values_from = value) |>
+    mutate(
+      effect_category = case_when(
+        lymphoid > 0 & myeloid > 0 ~ "both_positive",
+        lymphoid < 0 & myeloid < 0 ~ "both_negative",
+        # Compact directional labels (lymphoid left, myeloid right; both male outlines).
+        # ASCII labels for Illustrator-editable PDF text.
+        myeloid > 0 & lymphoid < 0 ~ "Myeloid increase",
+        lymphoid > 0 & myeloid < 0 ~ "Lymphoid increase"
+      ),
+      plot_value = abs(myeloid - lymphoid),
+      plot_value = if_else(effect_category == "Lymphoid increase", -plot_value, plot_value),
+      effect_category = factor(
+        effect_category,
+        c("Lymphoid increase", "Myeloid increase", "both_positive", "both_negative")
+      )
+    ) |>
+    filter(effect_category %in% c("Lymphoid increase", "Myeloid increase"))
+}
+
+spread_labels <- function(y, lo, hi, min_gap) {
+  n <- length(y)
+  if (n == 1) return(y)
+  top <- max(y) + 5; bottom <- min(y) - 5
+  if ((top - bottom) / (n - 1) >= min_gap) return(seq(top, bottom, length.out = n))
+  span <- min_gap * (n - 1)
+  top <- min(hi, mean(range(y)) + span / 2)
+  top <- max(top, lo + span)
+  top - min_gap * (seq_len(n) - 1)
+}
+
+# Single-sex body with external organ labels (left labels for male, right for female).
+plot_anatogram_one <- function(pdat, sex = c("male", "female"), fill_limits,
+                               title, label_side = c("left", "right"),
+                               show_legend = FALSE) {
+  sex <- match.arg(sex)
+  label_side <- match.arg(label_side)
+  allowed <- if (sex == "male") anatogram_organs_male else anatogram_organs_female
+  outline_ids <- c("human_male_outline", "human_female_outline")
+  eye_pdat <- pdat |>
+    filter(organ == "eye") |>
+    mutate(value = plot_value)
+  label_pdat <- pdat |>
+    filter(organ %in% allowed | organ == "eye")
+  pdat <- pdat |>
+    filter(organ %in% allowed) |>
+    arrange(desc(organ == "skin")) |>
+    mutate(value = plot_value)
+  lo <- fill_limits[[1]]
+  hi <- fill_limits[[2]]
+  p <- gganatogram(
+    data = pdat,
+    fillOutline = "lightgray", organism = "human", sex = sex,
+    fill = "value", ggplot2_only = TRUE
+  ) +
+    scale_fill_gradientn(
+      colors = rev(RColorBrewer::brewer.pal(11, "RdBu")),
+      values = scales::rescale(c(lo, 0, hi)), limits = c(lo, hi), name = NULL,
+      labels = c("Lymphoid increase", "Myeloid increase"), breaks = c(lo, hi),
+      oob = scales::squish
+    ) +
+    guides(fill = guide_colorbar(
+      direction = "horizontal",
+      barwidth = grid::unit(25, "mm"),
+      barheight = grid::unit(1.5, "mm")
+    )) +
+    labs(title = title) +
+    theme_void(base_size = 7) +
+    theme(
+      plot.title = element_text(size = 7, hjust = 0.5, margin = margin(0, 0, 2, 0, "pt")),
+      legend.position = if (show_legend) "bottom" else "none",
+      legend.direction = "horizontal",
+      legend.text = element_text(size = 6),
+      legend.margin = margin(0, 0, 0, 0),
+      plot.margin = margin(1, 14, 1, 14, "mm"),
+      plot.tag = element_text(size = 8, face = "bold"),
+      plot.tag.position = c(0, 1)
+    )
+  p$layers <- lapply(p$layers, function(layer) {
+    if (inherits(layer$geom, "GeomPolygon") || inherits(layer$geom, "GeomPath")) {
+      layer$aes_params$linewidth <- 0.1
+      layer$aes_params$colour <- "grey40"
+    }
+    layer
+  })
+  if (nrow(eye_pdat) > 0) {
+    p <- p +
+      geom_polygon(
+        data = make_eye_overlay(eye_pdat$value[[1]]),
+        aes(x = x, y = y, group = id, fill = value),
+        colour = "grey40", linewidth = 0.1, inherit.aes = FALSE
+      )
+  }
+  built <- ggplot_build(p)
+  centroids <- map_dfr(seq_along(p$layers), function(i) {
+    raw_d <- p$layers[[i]]$data
+    organ <- if (is.data.frame(raw_d) && "id" %in% names(raw_d)) {
+      unique(na.omit(raw_d$id))[1]
+    } else {
+      NA_character_
+    }
+    if (is.na(organ) || organ %in% outline_ids || grepl("^eye_", organ)) return(NULL)
+    d <- built$data[[i]]
+    if (is.null(d) || nrow(d) == 0 || !all(c("x", "y") %in% names(d))) return(NULL)
+    fill_vals <- unique(d$fill)
+    if (all(fill_vals %in% c("lightgray", "#D3D3D3", "grey"))) return(NULL)
+    tibble(organ = organ, x = mean(d$x, na.rm = TRUE), y = mean(d$y, na.rm = TRUE))
+  })
+  if ("skin" %in% pdat$organ) {
+    centroids <- bind_rows(
+      tibble(organ = "skin", x = 54.1, y = -103),
+      centroids
+    )
+  }
+  if (nrow(eye_pdat) > 0) {
+    centroids <- bind_rows(
+      centroids,
+      tibble(organ = "eye", x = 53.3, y = -11.2)
+    )
+  }
+  if (is.null(centroids) || nrow(centroids) == 0) {
+    return(p + coord_cartesian(clip = "off"))
+  }
+  # Match Panel E heatmap row labels (short_tissue), not raw anatogram organ ids.
+  organ_labels <- label_pdat |>
+    distinct(organ, tissue_groups) |>
+    mutate(label = short_tissue(tissue_groups))
+  centroids <- centroids |>
+    left_join(organ_labels, by = "organ") |>
+    mutate(label = coalesce(label, gsub("_", " ", organ))) |>
+    distinct(organ, .keep_all = TRUE)
+  body_x <- range(built$data[[1]]$x, na.rm = TRUE)
+  body_y <- range(built$data[[1]]$y, na.rm = TRUE)
+  min_gap <- 0.065 * diff(body_y)
+  lab <- centroids |>
+    arrange(desc(y)) |>
+    mutate(
+      label_x = if (label_side == "left") body_x[1] - 2 else body_x[2] + 2,
+      label_y = spread_labels(y, body_y[1], body_y[2], min_gap)
+    )
+  p +
+    geom_segment(
+      data = lab, aes(x = x, y = y, xend = label_x, yend = label_y),
+      linewidth = 0.12, colour = "grey60", inherit.aes = FALSE
+    ) +
+    geom_text(
+      data = lab, aes(x = label_x, y = label_y, label = label),
+      size = 5 / .pt,
+      hjust = if (label_side == "left") 1 else 0,
+      colour = "grey20", inherit.aes = FALSE
+    ) +
+    coord_cartesian(clip = "off")
+}
+
+# Left = male body (Lymphoid increase); right = male body (Myeloid increase).
+plot_anatogram <- function(pdat, hide_skin = TRUE, fill_limits = NULL) {
+  # Skin outline covers other organs; stats keep skin via panel_d_plot_exclude filter upstream.
+  if (isTRUE(hide_skin)) {
+    pdat <- pdat |> filter(as.character(organ) != "skin")
+  }
+  lo <- if (is.null(fill_limits)) min(pdat$plot_value, 0, na.rm = TRUE) else fill_limits[[1]]
+  hi <- if (is.null(fill_limits)) max(pdat$plot_value, 0, na.rm = TRUE) else fill_limits[[2]]
+  lims <- c(lo, hi)
+  p_left <- plot_anatogram_one(
+    pdat |> filter(effect_category == "Lymphoid increase"),
+    sex = "male", fill_limits = lims, title = "Lymphoid increase",
+    label_side = "left", show_legend = FALSE
+  )
+  p_right <- plot_anatogram_one(
+    pdat |> filter(effect_category == "Myeloid increase"),
+    sex = "male", fill_limits = lims, title = "Myeloid increase",
+    label_side = "right", show_legend = TRUE
+  )
+  (p_left | p_right) +
+    plot_layout(guides = "collect") &
+    theme(legend.position = "bottom")
+}
+```
+
+```{r}
+#| label: panel-d-eligible-fdr
+# Preserve full lineage_shift for provenance; restrict tissue family and recalculate FDR.
+# Skin stays in Panel D statistics / FDR; omit only from the anatogram (outline covers other organs).
+panel_d_plot_exclude <- c("integumentary system (skin)")
+lineage_shift_full <- INT$lineage_shift
+lineage_shift_eligible <- lineage_shift_full
+lineage_shift_eligible$lineage_stats <- lineage_shift_full$lineage_stats |>
+  filter(tissue_groups %in% eligible_tissues)
+lineage_shift_eligible$contrast_stats <- lineage_shift_full$contrast_stats |>
+  filter(tissue_groups %in% eligible_tissues) |>
+  arrange(pH0) |>
+  mutate(FDR = cummean(pH0))
+```
+
+```{r}
+#| label: panel-d
+#| fig-width: 5.2
+#| fig-height: 2.8
+anat <- anatogram_data(lineage_shift_eligible) |>
+  filter(!tissue_groups %in% panel_d_plot_exclude)
+Plot__D <- plot_anatogram(anat)
+Plot__D
+```
+
+**Model and formula.** Interaction model; lineage shift with young decades &lt; `r min(later_decades)` and old ≥ `r min(later_decades)` (`r code(lineage_shift_eligible$formula)`). Across-tissue FDR is recalculated on all age-eligible tissues (`r nrow(lineage_shift_eligible$contrast_stats)` tissues, including skin); posterior draws and pH0 are unchanged. Anatogram: **male body on both sides** (left = lymphoid-increase tissues; right = myeloid-increase tissues). Cardiovascular maps to `heart` when present. `sensory-related structures` maps to a synthetic `eye` overlay (gganatogram has no native eye outline). Skin is kept in the stats table / FDR family but omitted from the anatogram so its outline does not cover other organs.
+
+```{r}
+#| label: panel-d-table
+lineage_shift_eligible$contrast_stats |>
+  left_join(
+    lineage_shift_eligible$lineage_stats |>
+      pivot_wider(names_from = lineage, values_from = c_effect, names_prefix = "change_"),
+    by = "tissue_groups"
+  ) |>
+  transmute(tissue = tissue_groups, young_decades, old_decades, change_myeloid, change_lymphoid,
+            delta = c_delta, lower = delta_lower, upper = delta_upper, FDR) |>
+  arrange(FDR) |>
+  kbl(digits = 4, caption = "Myeloid vs lymphoid old − young change per eligible tissue (age-50 split; FDR on eligible set)")
+```
+
+# Panel E — Tissue- and body-level age effects heatmap
+
+Tissue rows are restricted to the donor-eligible roster (`eligible_tissues`); ineligible tissues are **removed**, not effect-masked. No `/` representation overlay is applied. Genuinely missing or untestable combinations remain blank.
+
+Within-tissue FDR values come from the existing tissue-test stage (FDR across cell types within each tissue/sex contrast) and are unchanged by deleting other tissues. Hierarchical clustering is recomputed on the eligible-tissue effect matrix.
+
+```{r}
+#| label: panel-e-data
+body_label <- "Body"
+
+tissue_rows <- INT$tissue_test$stats |>
+  filter(sex == "population", tissue %in% eligible_tissues) |>
+  transmute(tissue, L3, effect, lower, upper, FDR, rhat, ess_bulk, row_block = "tissues")
+body_row <- RE$body_test_sexavg$stats |>
+  transmute(tissue = "body", L3, effect, lower, upper, FDR, rhat, ess_bulk, row_block = "body")
+heatmap_df <- bind_rows(body_row, tissue_rows) |> filter(L3 != "cytotoxic")
+
+heatmap_df <- heatmap_df |> mutate(low_support = FALSE, mask_reason = NA_character_)
+panel_e_n_masked <- 0L
+panel_e_n_tiles <- sum(heatmap_df$tissue != "body")
+
+ct_bars <- INT$meta$cells_by_L3 |> transmute(L3, NCellsCellType = log(n_cells))
+tissue_bars <- bind_rows(
+  INT$meta$cells_by_tissue |>
+    filter(tissue_groups %in% eligible_tissues) |>
+    transmute(tissue = tissue_groups, n_samples),
+  tibble(tissue = "body", n_samples = nrow(RE$meta$sample_table))
+) |>
+  transmute(tissue, `log samples` = log(n_samples))
+
+# Recompute dendrograms on the eligible-tissue effect matrix (unmasked effects)
+heatmap_dendrograms <- effect_dendrograms(heatmap_df, heatmap_lim, body_label)
+
+tissues_A <- sort(unique(age_summary$tissue_groups))
+tissues_E <- sort(unique(heatmap_df$tissue[heatmap_df$tissue != "body"]))
+tissues_A_only <- setdiff(tissues_A, tissues_E)
+panel_e_n_tissue <- length(tissues_E)
+panel_e_n_cell <- n_distinct(heatmap_df$L3)
+```
+
+```{r}
+#| label: panel-e
+#| fig-width: 4
+#| fig-height: 4.5
+Plot__E <- body_tissue_heatmap_lim(
+  heatmap_df, ct_bars, tissue_bars, body_label, lim = heatmap_lim,
+  dendrograms = heatmap_dendrograms, masking_style = "none"
+)
+ComplexHeatmap::draw(
+  heatmap_without_slice_annotation(Plot__E),
+  heatmap_legend_side = "bottom", merge_legends = TRUE
 )
 ```
 
-# Save panels
+Colours are clipped at ±`r heatmap_lim` for mapping only; the source table keeps raw `effect`. Points mark FDR < 0.05. Heatmap dimensions: **`r panel_e_n_tissue` tissue rows + 1 Body row** × **`r panel_e_n_cell` cell types**.
 
-```{r save-all-plots, eval=FALSE}
-# Save all Plot__ objects for figure assembly
-save(
-  list = ls(pattern = "Plot__"),
-  file = file.path(path_figure_ready("fig2"), "Fig2_plot_data_all.RData")
+```{r}
+#| label: panel-e-table
+heatmap_df |>
+  group_by(row = if_else(row_block == "body", "body (random effect)", "tissues (interaction)")) |>
+  summarise(
+    tests = n(),
+    `FDR<0.05 increase` = sum(FDR < 0.05 & effect > 0, na.rm = TRUE),
+    `FDR<0.05 decrease` = sum(FDR < 0.05 & effect < 0, na.rm = TRUE),
+    `max contrast R-hat` = max(rhat, na.rm = TRUE),
+    `min bulk ESS` = min(ess_bulk, na.rm = TRUE),
+    .groups = "drop"
+  ) |>
+  kbl(caption = "Heatmap tests by row type (age-50 contrast; eligible tissues only)")
+```
+
+```{r}
+#| label: panel-a-vs-e-tissues
+tissue_testability <- INT$tissue_test$defs |>
+  filter(tissue %in% eligible_tissues) |>
+  group_by(tissue) |>
+  summarise(
+    any_testable = any(!is.na(contrast)),
+    n_testable_sex = sum(!is.na(contrast)),
+    decades_early_female = decades_early[sex == "female"][1],
+    decades_late_female = decades_late[sex == "female"][1],
+    decades_early_male = decades_early[sex == "male"][1],
+    decades_late_male = decades_late[sex == "male"][1],
+    .groups = "drop"
+  )
+tissue_testability |>
+  filter(tissue %in% tissues_A_only | !any_testable) |>
+  kbl(caption = sprintf(
+    "Eligible Panel A tissues (%d) vs Panel E tissue rows (%d + Body). Eligible but not testable / in A but not E:",
+    length(tissues_A), length(tissues_E)
+  ))
+```
+
+**Panel A vs Panel E.** Both panels use the same eligible tissue set. Panel E further requires a **testable** population age contrast (at least one sex with observed decades on both sides of the split). Eligible tissues in A but not E: `r if (length(tissues_A_only)) paste(tissues_A_only, collapse = ", ") else "none"`.
+
+# Panel F — Respiratory trajectories
+
+```{r}
+#| label: panel-f
+#| fig-width: 5
+#| fig-height: 2.7
+resp_tissue <- "respiratory system"
+stopifnot(resp_tissue %in% eligible_tissues)
+resp_test <- INT$tissue_test$stats |>
+  filter(sex == "population", tissue == resp_tissue, L3 != "cytotoxic") |>
+  select(L3, effect, FDR)
+resp_keep <- INT$tissue_pred_draws_sex_na |>
+  filter(tissue_groups == resp_tissue, decade <= 10, L3 != "cytotoxic") |>
+  group_by(L3) |> filter(n_distinct(decade) > 3) |> ungroup()
+resp_df <- resp_keep |>
+  group_by(L3, decade) |>
+  summarise(mean = mean(proportion), lower = quantile(proportion, 0.025), upper = quantile(proportion, 0.975),
+            n_draws = n(), .groups = "drop") |>
+  left_join(resp_test, by = "L3") |>
+  mutate(status = case_when(
+           is.na(FDR) | FDR >= 0.05 ~ "FDR >= 0.05",
+           effect > 0 ~ "Increasing",
+           TRUE ~ "Decreasing"),
+         cell_short = short_cell(L3))
+resp_meta <- resp_df |> distinct(L3, status, cell_short, FDR, effect)
+resp_draws <- resp_keep |> left_join(resp_meta, by = "L3")
+resp_col <- c("Increasing" = "#B24A3B", "Decreasing" = "#377EB8")
+resp_theme <- theme(axis.text.x = element_text(angle = 0, hjust = 1, size = 5.5),
+                    axis.ticks.y.left = element_line(linewidth = 0.1),
+                    axis.ticks.x.bottom = element_line(linewidth = 0.1),
+                    panel.spacing.x = unit(2, "pt"), panel.spacing.y = unit(4, "pt"),
+                    plot.margin = margin(0, 1, 0, 0, "mm"),
+                    strip.text.x.top = element_text(size = 5.5, margin = margin(t = 1, b = 1.5, unit = "pt")),
+                    strip.placement = "inside",
+                    legend.position = "bottom", legend.margin = margin(1, 0, 0, 0, "mm"))
+# Two rows stacked independently: each row uses its own ncol so the shorter
+# increasing row fully spans the panel width (no empty pad facets).
+plot_resp_lines <- function(df, draws, meta, starred_L3 = character()) {
+  strip_lab <- function(L3, cell_short, FDR) {
+    star <- ifelse(L3 %in% starred_L3, "*", "")
+    sprintf("%s%s (FDR %s)", cell_short, star, fmt_fdr(FDR))
+  }
+  plot_one_row <- function(meta_row, show_x = TRUE) {
+    meta_row <- meta_row |>
+      arrange(FDR) |>
+      mutate(strip_key = factor(
+        strip_lab(L3, cell_short, FDR),
+        strip_lab(L3, cell_short, FDR)
+      ))
+    ncol_f <- max(nrow(meta_row), 1L)
+    dfi <- df |> select(-any_of(c("strip", "strip_key"))) |>
+      inner_join(meta_row |> select(L3, strip_key), by = "L3")
+    drawsi <- draws |> select(-any_of(c("strip", "strip_key"))) |>
+      inner_join(meta_row |> select(L3, strip_key), by = "L3")
+    ggplot(dfi, aes(decade, mean)) +
+      geom_line(data = drawsi, aes(y = proportion, group = .draw),
+                colour = "grey60", alpha = 0.12, linewidth = 0.05) +
+      geom_line(aes(colour = status), linewidth = 0.25) +
+      scale_colour_manual(values = resp_col, name = NULL, breaks = names(resp_col)) +
+      scale_x_continuous(breaks = 1:10) +
+      scale_y_continuous(trans = asin_sqrt_trans, labels = drop_lead_zero,
+                         expand = expansion(mult = c(0, 0.05))) +
+      facet_wrap2(~strip_key, ncol = ncol_f, scales = "free_y", axes = "y",
+                  strip = strip_vanilla(clip = "off")) +
+      labs(x = if (show_x) "Age decade" else NULL, y = "Proportion") +
+      resp_theme +
+      theme(
+        legend.position = "none",
+        axis.title.x = if (show_x) element_text() else element_blank(),
+        strip.text.x.top = element_text(
+          size = 5.5, margin = margin(t = 0.5, b = 1, unit = "pt")
+        )
+      )
+  }
+  up <- meta |> filter(status == "Increasing")
+  down <- meta |> filter(status == "Decreasing")
+  plot_one_row(up, show_x = FALSE) /
+    plot_one_row(down, show_x = TRUE) +
+    plot_layout(heights = c(1, 1))
+}
+resp_df_sig <- resp_df |> filter(status %in% c("Increasing", "Decreasing"))
+resp_draws_sig <- resp_draws |> filter(status %in% c("Increasing", "Decreasing"))
+resp_meta_sig <- resp_meta |> filter(status %in% c("Increasing", "Decreasing"))
+
+# Reinstate B memory in the decreasing row (FDR ≥ 0.05 under age-50); starred in strip.
+resp_starred_L3 <- character()
+b_memory_row <- resp_test |> filter(L3 == "b memory", effect < 0)
+b_memory_ok <- nrow(b_memory_row) == 1L &&
+  "b memory" %in% unique(resp_keep$L3) &&
+  !"b memory" %in% resp_meta_sig$L3
+if (b_memory_ok) {
+  resp_starred_L3 <- "b memory"
+  resp_meta_sig <- bind_rows(
+    resp_meta_sig,
+    resp_meta |> filter(L3 == "b memory") |>
+      mutate(status = "Decreasing", cell_short = short_cell(L3))
+  )
+  resp_df_sig <- bind_rows(
+    resp_df_sig,
+    resp_df |> filter(L3 == "b memory") |> mutate(status = "Decreasing")
+  )
+  resp_draws_sig <- bind_rows(
+    resp_draws_sig,
+    resp_draws |> filter(L3 == "b memory") |> mutate(status = "Decreasing")
+  )
+}
+
+Plot__F <- plot_resp_lines(
+  resp_df_sig, resp_draws_sig, resp_meta_sig, starred_L3 = resp_starred_L3
+)
+Plot__F
+```
+
+Significant respiratory cell types (population FDR &lt; 0.05 under the age-50 tissue contrast; &gt;3 observed decades in 1–10; `cytotoxic` excluded), plus B memory* in the decreasing row (FDR `r if (b_memory_ok) fmt_fdr(b_memory_row$FDR) else "NA"`; starred because it does not meet FDR &lt; 0.05). Facets: increasing row then decreasing row; strip labels include FDR.
+# Final Figure 2 assembly
+
+Layout (patchwork proportions; legends reserved inside each panel block):
+
+```
+A | B | C
+D       | E
+F       |
+```
+
+```{r}
+#| label: assemble
+w_mm <- fig_width_mm
+h_mm <- fig_height_mm
+stopifnot(identical(as.numeric(w_mm), 183), identical(as.numeric(h_mm), 181))
+
+# Relative layout targets (refined from visual comparison with the manual figure).
+top_row_widths <- c(A = 0.27, B = 0.24, C = 0.49)
+lower_region_widths <- c(left = 0.48, right = 0.52)
+lower_left_heights <- c(D = 0.47, F = 0.53)
+overall_heights <- c(top = 0.25, bottom = 0.75)
+row1_h <- overall_heights[["top"]] * h_mm
+row2_h <- overall_heights[["bottom"]] * h_mm
+heat_w <- lower_region_widths[["right"]] * w_mm
+
+no_legend <- theme(legend.position = "none")
+tag14 <- theme(plot.tag = element_text(size = 14, face = "bold"))
+strip_C <- theme(
+  strip.text = element_text(size = 5.5, margin = margin(t = 0.5, b = 1.5, unit = "pt"), lineheight = 0.9),
+  strip.placement = "inside"
+)
+strip_F <- theme(
+  strip.text.x.top = element_text(size = 5.5, margin = margin(t = 0.5, b = 1, unit = "pt"), lineheight = 0.9),
+  strip.placement = "inside"
 )
 
+# --- Panel A (tissue-coloured violin; no separate legend) ---
+pa <- Plot__A + labs(tag = "A") + tag14 +
+  theme(plot.margin = margin(0, 1, 0, 0, "pt"), legend.position = "none")
+
+# --- Panel B: full-height volcano; compact legend inset inside the panel
+# (no extra layout row — keeps A/B/C x-axes aligned).
+pb <- free(
+  Plot__B + labs(tag = "B") + tag14 +
+    guides(colour = guide_legend(
+      title = NULL, ncol = 1, override.aes = list(shape = 16, size = 2.0, alpha = 1)
+    ), size = "none") +
+    theme(
+      plot.margin = margin(0, 1, 0, 0, "pt"),
+      legend.position = c(0.02, 0.02),
+      legend.justification = c(0, 0),
+      legend.background = element_rect(fill = scales::alpha("white", 0.75), colour = NA),
+      legend.key = element_blank(),
+      legend.key.size = unit(2.5, "mm"),
+      legend.text = element_text(size = 5),
+      legend.margin = margin(0, 0, 0, 0),
+      legend.spacing.y = unit(0, "mm")
+    ),
+  type = "label", side = "b"
+)
+
+# --- Panel C (boxplot fill legend overlaid in C–E gap; no reserved layout space) ---
+pc <- Plot__C + labs(tag = "C") + strip_C + tag14 +
+  theme(
+    legend.position = "none",
+    axis.ticks.y.left = element_line(linewidth = 0.1),
+    axis.ticks.x.bottom = element_line(linewidth = 0.1),
+    panel.spacing.x = unit(4, "pt"),
+    panel.spacing.y = unit(6, "pt"),
+    plot.margin = margin(0, 0, 0, 0, "pt")
+  )
+legend_C <- cowplot::get_plot_component(
+  ggplot(
+    tibble(
+      status = factor(c("Increasing", "Decreasing"), c("Increasing", "Decreasing")),
+      x = 1, y = 1
+    ),
+    aes(x, y, fill = status)
+  ) +
+    geom_tile() +
+    scale_fill_manual(
+      values = c("Increasing" = "#F8766D", "Decreasing" = "#ADD8E6"),
+      name = NULL
+    ) +
+    guides(fill = guide_legend(nrow = 1, override.aes = list(colour = NA))) +
+    theme_void() +
+    theme(
+      legend.position = "bottom",
+      legend.text = element_text(size = 5.5),
+      legend.key.width = unit(3, "mm"),
+      legend.key.height = unit(2, "mm"),
+      legend.margin = margin(0, 0, 0, 0)
+    ),
+  "guide-box-bottom", return_all = TRUE
+)
+
+# --- Panel D: dual male anatogram (patchwork) + built-in bottom legend ---
+d_side_mm <- 4
+d_bottom_mm <- 1
+pd_plot <- suppressMessages(
+  Plot__D &
+    theme(
+      legend.position = "bottom",
+      legend.direction = "horizontal",
+      legend.justification = "right",
+      legend.box.just = "right",
+      legend.margin = margin(1, 0, 0, 0, "mm"),
+      plot.margin = margin(0, d_side_mm, d_bottom_mm, d_side_mm, "mm"),
+      plot.title = element_text(size = 6.5, hjust = 0.5, margin = margin(0, 0, 1, 0, "pt"))
+    )
+)
+pd <- wrap_elements(full = pd_plot) + labs(tag = "D") + theme_multipanel +
+  theme(plot.margin = margin(0, 0, 0, 0)) + tag14
+
+# --- Panel F: stacked rows (independent ncol); legend overlaid (no reserved row) ---
+pf <- wrap_elements(full = Plot__F) + labs(tag = "F") + theme_multipanel +
+  theme(plot.margin = margin(0, 1, 0, 0, "pt")) + tag14
+legend_F <- cowplot::get_plot_component(
+  ggplot(
+    tibble(
+      status = factor(c("Increasing", "Decreasing"), c("Increasing", "Decreasing")),
+      x = 1, y = 1
+    ),
+    aes(x, y, colour = status)
+  ) +
+    geom_line(linewidth = 0.7) +
+    scale_colour_manual(values = resp_col, name = NULL) +
+    guides(colour = guide_legend(
+      nrow = 1, override.aes = list(linewidth = 0.9, shape = NA)
+    )) +
+    theme_void() +
+    theme(
+      legend.position = "bottom",
+      legend.text = element_text(size = 5.5),
+      legend.key.width = unit(5, "mm"),
+      legend.key.height = unit(2, "mm"),
+      legend.margin = margin(0, 0, 0, 0)
+    ),
+  "guide-box-bottom", return_all = TRUE
+)
+
+# --- Panel E: full-slot heatmap; Effect + FDR legends overlaid (no reserved row) ---
+ht_grob <- heatmap_grob(Plot__E, heat_w, row2_h, legends = FALSE)
+# FDR legend from ComplexHeatmap (points); Effect colourbar as ggplot guide (vector,
+# avoids ComplexHeatmap's raster strip that Illustrator cannot edit as text/vector).
+legend_E <- body_heatmap_legends(
+  heatmap_lim, title = "Effect", bar_mm = 22, direction = "horizontal", fdr_nrow = 1
+)
+legend_E_effect <- cowplot::get_plot_component(
+  ggplot(tibble(x = 1, y = 1, z = 0), aes(x, y, fill = z)) +
+    geom_point(alpha = 0) +
+    scale_fill_gradientn(
+      colours = scico::scico(25, palette = "vik", begin = 0.1, end = 0.9),
+      limits = c(-heatmap_lim, heatmap_lim),
+      breaks = c(-heatmap_lim, 0, heatmap_lim),
+      labels = sprintf("%.1f", c(-heatmap_lim, 0, heatmap_lim)),
+      name = "Effect",
+      guide = guide_colorbar(
+        direction = "horizontal",
+        barwidth = unit(22, "mm"),
+        barheight = unit(1.5, "mm"),
+        title.position = "left",
+        title.vjust = 1,
+        ticks.colour = "black",
+        frame.colour = "black"
+      )
+    ) +
+    theme_void() +
+    theme(
+      legend.position = "bottom",
+      legend.title = element_text(size = 5),
+      legend.text = element_text(size = 5),
+      legend.margin = margin(0, 0, 0, 0)
+    ),
+  "guide-box-bottom", return_all = TRUE
+)
+pe <- wrap_elements(full = ht_grob) + labs(tag = "E") + theme_multipanel +
+  theme(plot.margin = margin(0, 0, 0, 0)) + tag14
+
+# --- Assemble ---
+row1 <- (pa | pb | pc) +
+  plot_layout(widths = unname(top_row_widths))
+left_col <- (pd / pf) +
+  plot_layout(heights = unname(lower_left_heights))
+row2 <- (left_col | pe) +
+  plot_layout(widths = unname(lower_region_widths))
+fig2_panels <- (row1 / row2) +
+  plot_layout(heights = c(row1_h, row2_h))
+
+# Bottom-row legends placed manually (do not reserve independent layout height).
+# C boxplot + E FDR overlays sit in the C–E gap; Effect/F positions unchanged.
+legend_pos <- list(
+  F = c(0.10 * w_mm, h_mm - 5),
+  E = c(0.58 * w_mm, h_mm - 6),
+  E_fdr = c(0.62 * w_mm, row1_h + 11),
+  C = c(0.78 * w_mm, row1_h + 11)
+)
+fig2 <- (wrap_elements(full = fig2_panels) + theme(plot.margin = margin(0, 0, 0, 0))) |>
+  place_legend(legend_F, legend_pos$F[1], legend_pos$F[2], w_mm, h_mm) |>
+  place_legend(legend_E_effect, legend_pos$E[1], legend_pos$E[2], w_mm, h_mm) |>
+  place_legend(legend_E$fdr, legend_pos$E_fdr[1], legend_pos$E_fdr[2], w_mm, h_mm) |>
+  place_legend(legend_C, legend_pos$C[1], legend_pos$C[2], w_mm, h_mm)
+
+pdf_out <- file.path(pdf_dir, "Fig2.pdf")
+png_out <- file.path(fig_dir, "Fig2_preview.png")
+save_illustrator_pdf(fig2, pdf_out, width_mm = w_mm, height_mm = h_mm)
+ragg::agg_png(png_out, width = w_mm, height = h_mm, units = "mm", res = 300)
+print(fig2)
+invisible(dev.off())
+
+saveRDS(
+  list(
+    A_age_decades = Plot__A,
+    B_volcano = Plot__B,
+    C_trajectories = Plot__C,
+    D_anatogram = Plot__D,
+    E_heatmap = Plot__E,
+    F_respiratory = Plot__F,
+    contrast = list(earlier = earlier_decades, later = later_decades, reference = reference_decade),
+    tissue_eligibility = tissue_eligibility,
+    eligible_tissues = eligible_tissues,
+    excluded_tissues = excluded_tissues,
+    tissue_eligibility_config = tissue_eligibility_config,
+    layout = list(
+      fig_width_mm = w_mm, fig_height_mm = h_mm,
+      top_row_widths = top_row_widths,
+      lower_region_widths = lower_region_widths,
+      lower_left_heights = lower_left_heights,
+      overall_heights = overall_heights
+    ),
+    models = c(interaction = basename(model_interaction), random_effect = basename(model_random_effect))
+  ),
+  file.path(fig_dir, "Fig2_panels.rds")
+)
+```
+
+Figure written to `Fig2.pdf` (Illustrator-oriented via `save_illustrator_pdf()`: native `pdf()` + Helvetica, ASCII labels; preview PNG still uses ragg).
+
+**Figure legend (Panel E).** Tissue rows are population age trends under decades `r paste(earlier_decades, collapse = "–")` vs `r paste(later_decades, collapse = "–")` for tissues meeting donor eligibility (≥`r tissue_eligibility_config$min_donors_per_group` donors per age group and smaller-group proportion ≥`r tissue_eligibility_config$min_group_proportion`); ineligible tissues are removed (not effect-masked). The Body row is the sex-averaged body-level contrast from the random-effect model. Colours are clipped at ±`r heatmap_lim` for display; points mark FDR < 0.05. Clustering is recomputed on the eligible-tissue effect matrix. Missing / untestable combinations remain blank.
+
+```{r}
+#| label: figure-preview
+#| echo: false
+knitr::include_graphics(png_out)
+```
+
+## Source data
+
+```{r}
+#| label: source-data
+source_dir <- file.path(fig_dir, "source_data")
+dir.create(source_dir, showWarnings = FALSE)
+write.csv(tissue_eligibility, file.path(source_dir, "Fig2_tissue_eligibility.csv"), row.names = FALSE)
+write.csv(
+  tissue_eligibility |> filter(!eligible),
+  file.path(source_dir, "Fig2_excluded_tissues.csv"), row.names = FALSE
+)
+write.csv(age_summary, file.path(source_dir, "Fig2a_age_by_tissue.csv"), row.names = FALSE)
+write.csv(
+  age_points |> select(tissue_groups, tissue_short, donor_key, age_years, decade),
+  file.path(source_dir, "Fig2a_age_years_donors.csv"), row.names = FALSE
+)
+write.csv(volcano_df |> select(L3, effect, lower, upper, FDR, antigen_class, significant),
+          file.path(source_dir, "Fig2b_body_age_effect.csv"), row.names = FALSE)
+write.csv(
+  RE$body_pred |> filter(L3 %in% c(roster_up$L3, roster_down$L3)) |>
+    group_by(L3, decade) |>
+    summarise(mean = mean(proportion), lower = quantile(proportion, 0.025),
+              upper = quantile(proportion, 0.975), .groups = "drop") |>
+    left_join(bind_rows(roster_up, roster_down) |> select(L3, effect, FDR), by = "L3"),
+  file.path(source_dir, "Fig2c_body_trajectories.csv"), row.names = FALSE
+)
+write.csv(lineage_shift_eligible$contrast_stats,
+          file.path(source_dir, "Fig2d_myeloid_lymphoid_shift.csv"), row.names = FALSE)
+write.csv(heatmap_df, file.path(source_dir, "Fig2e_age_effect_tissue_body.csv"), row.names = FALSE)
+write.csv(resp_df_sig |> transmute(tissue_groups = resp_tissue, L3, decade, mean, lower, upper, n_draws, effect, FDR, status),
+          file.path(source_dir, "Fig2f_respiratory_cell_trajectories.csv"), row.names = FALSE)
+write.csv(INT$tissue_test$defs, file.path(source_dir, "tissue_observed_decades_age50.csv"), row.names = FALSE)
+list.files(source_dir)
+```
+
+## Session info
+
+```{r}
+#| label: session-info
 sessionInfo()
 ```

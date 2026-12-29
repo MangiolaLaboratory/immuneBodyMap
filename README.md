@@ -1,73 +1,52 @@
-# A multi-tissue immune map across 4,241 single-cell donors resolves asynchronous immune ageing
+# A multi-tissue immune map across 5,045 single-cell donors reveals body-wide asynchronous immune ageing
 
-This repository contains analysis code, figure reports and reproducibility
-materials for the manuscript
+This repository accompanies the revised manuscript submitted to *Nature Aging*.
+We use single-cell data to study how immune cell composition and gene expression
+change with age across tissues, and how these trajectories differ by sex.
 
-> *A multi-tissue immune map across 4,241 single-cell donors resolves
-> asynchronous immune ageing*
+**[Browse the figure reports](vignettes/reports/README.md)** · [Set up the analyses](vignettes/README.md) · [Find data and models](vignettes/manifests/README.md)
 
-The manuscript-facing package focuses on multi-tissue immune composition,
-gene-expression ageing trajectories, immune-age clocks and sex-associated
-differences in immune ageing. 
+## Figures
 
-## Reproducibility package
+| Figure | Analysis | Related reports |
+| --- | --- | --- |
+| [1B](vignettes/reports/Fig1_umap.qmd) | Tissue and age patterns in immune cell expression | [Gene modelling on HPC](vignettes/targets_pipeline/README.md) |
+| [2](vignettes/reports/Fig2.qmd) | Ageing trajectories of immune cell composition across tissues | [S7–S8](vignettes/reports/Fig2_supplementary.qmd) |
+| [4](vignettes/reports/Fig4.qmd) | Composition and expression trajectories, age-associated genes and blood-trained ageing clocks | [B-lineage enrichment and S18–S20](vignettes/reports/Fig4_supplementary.qmd) |
+| [5](vignettes/reports/Fig5.qmd) | Sex differences in immune ageing | [S21](vignettes/reports/Fig5_supplementary.qmd) |
 
-Canonical Quarto reports and their supporting documentation live under
-[`vignettes/`](vignettes/README.md):
+The [plasma niche QC report](vignettes/reports/plasma_niche_pseudobulk_qc.qmd)
+prepares pseudobulk profiles for plasma, stromal and epithelial cells in the
+respiratory system and large intestine.
 
-- [`Fig1_umap.qmd`](vignettes/reports/Fig1_umap.qmd) — multi-tissue immune-cell expression UMAPs
-- [`Fig2.qmd`](vignettes/reports/Fig2.qmd) — asynchronous ageing of immune-cell composition
-- [`Fig4.qmd`](vignettes/reports/Fig4.qmd) — immune-ageing trajectories and clocks
-- [`Fig5.qmd`](vignettes/reports/Fig5.qmd) — sex differences in immune ageing
-- `Fig*_supplementary_plots.qmd` — supplementary analyses built from source-data workbooks
-- [`plasma_niche_pseudobulk_qc.qmd`](vignettes/reports/plasma_niche_pseudobulk_qc.qmd) —
-  generates separate quality-controlled plasma, stromal and epithelial
-  pseudobulks for the respiratory system and large intestine
+## Interactive body map
 
-For a lightweight reproduction using the shipped figure-ready objects:
+The [Shiny application on the default branch](https://github.com/MangiolaLaboratory/immuneBodyMap/tree/master/app)
+shows modelled immune cell proportions by tissue, sex, decade of life and ethnicity.
+In a checkout containing `app/`, run `shiny::runApp("app")` from the repository root.
+The optional [VizModules](https://cran.r-project.org/package=VizModules) tabs
+show composition, variation among samples, ageing trends and a tissue heatmap.
+Use `immune_map_app(extra_tabs = FALSE)` in `app/app.r` to display just the
+[body maps](https://github.com/jespermaag/gganatogram), data table and About page.
 
-```bash
-export IMMUNE_HEALTHY_BODY_MAP_ROOT=/path/to/immuneHealthyBodyMap
-export IMMUNE_HEALTHY_BODY_MAP_DATA=$IMMUNE_HEALTHY_BODY_MAP_ROOT/vignettes/data
-Rscript vignettes/scripts/render_reports.R --mode reduced
-```
+## Data and computing
 
-See [`vignettes/README.md`](vignettes/README.md) for the directory layout,
-configuration and full HPC recomputation workflow.
+- [Revised sccomp models](https://doi.org/10.5281/zenodo.25674020) include two L3 fits for body-wide and tissue-specific estimates.
+- [Harmonised pseudobulk](https://doi.org/10.5281/zenodo.15798373) provides `pseudobulk_se.h5ad` for expression analyses.
+- The reports use public cellNexus metadata and, for plasma niche QC, single-cell counts.
 
-## Plasma niche analysis inputs
+Full per-gene `brms` fitting requires high-performance computing (HPC).
+The [analysis guide](vignettes/README.md) explains which reports require additional
+model stores or prepared inputs. A fresh checkout alone cannot render every figure.
 
-The repository includes the complete input-generation workflow for **plasma
-niche transcriptomics and pathway analyses**. The parameterized interactive
-report retrieves healthy cellNexus single-cell data, applies dataset and sample
-QC, performs Seurat/Harmony integration and single-cell UMAP visualisation,
-aggregates pseudobulk counts and writes separate RDS objects for plasma, stromal
-and epithelial cells in the respiratory system and large intestine. The
-integrated Seurat object is also saved for reproducible visualisation.
+## Earlier submission
 
-```bash
-quarto render vignettes/reports/plasma_niche_pseudobulk_qc.qmd
-```
+The [pre-revision code snapshot](https://github.com/MangiolaLaboratory/immuneBodyMap/tree/f1ffa11b5a156dcdf1f48c9f46bf86b91bb40094)
+preserves the earlier reports and the supporting files tracked at that commit.
+The [earlier sccomp deposit](https://doi.org/10.5281/zenodo.21389127) contains L3 and L0 fits.
+Keep those files separate from the revised models because one L3 filename is shared.
 
-Generated data and QC summaries are written to the gitignored
-`vignettes/data/processed/plasma_niche/` directory by default.
+## Citation and licence
 
-## Data and fitted models
-
-Large inputs are not stored in Git:
-
-- Harmonised pseudobulk data: [Zenodo 10.5281/zenodo.15798373](https://doi.org/10.5281/zenodo.15798373)
-- Fitted `sccomp` L3 and L0 models: [Zenodo 10.5281/zenodo.21389127](https://doi.org/10.5281/zenodo.21389127)
-- Public cellNexus metadata 1.0.12: resolved by `get_publication_metadata()`
-- Per-cell-type gene-model target stores: computational-data exemption requested;
-  pipeline code is provided under `vignettes/targets_pipeline/`
-
-The authoritative inventory and deposit decisions are documented in
-[`vignettes/manifests/`](vignettes/manifests/README.md).
-
-## Manuscript title
-
-Use the following title verbatim in repository, archive and supplementary
-metadata:
-
-> A multi-tissue immune map across 4,241 single-cell donors resolves asynchronous immune ageing
+When citing an analysis, identify the manuscript, the Git commit and the
+Zenodo records used. See the [repository licence](LICENSE.md).

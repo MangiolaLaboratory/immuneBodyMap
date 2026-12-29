@@ -7,9 +7,9 @@
 #   file: pseudobulk_se.h5ad
 #   md5:  88c71c0fd1d6ce2fe15eccdd7b36110f
 #
-# sccomp L3/L0 estimates:
-#   DOI 10.5281/zenodo.21389127
-#   https://doi.org/10.5281/zenodo.21389127
+# Revised sccomp L3 estimates:
+#   DOI 10.5281/zenodo.25674020
+#   https://doi.org/10.5281/zenodo.25674020
 # Download the model record and set SCCOMP_ESTIMATES_DIR to its RDS directory.
 
 args <- commandArgs(trailingOnly = TRUE)
@@ -50,7 +50,7 @@ if (!download_pseudobulk) {
     "Re-run with --pseudobulk to download (~10 GB), or set:\n",
     "  export PSEUDOBULK_H5AD=/path/to/pseudobulk_se.h5ad\n",
     "\n",
-    "sccomp L3/L0 estimates: https://doi.org/10.5281/zenodo.21389127\n",
+    "Revised sccomp L3 estimates: https://doi.org/10.5281/zenodo.25674020\n",
     "  Download the model record and set SCCOMP_ESTIMATES_DIR.\n",
     "See vignettes/manifests/README.md.\n"
   )

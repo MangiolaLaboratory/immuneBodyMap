@@ -1,25 +1,10 @@
-# Source tables
+# Reference tables
 
-## Journal supplementary files (byte-identical to submission)
+[disease_data_grouped_further.csv](disease_data_grouped_further.csv) records
+the disease grouping definitions for covariate preparation. The corresponding
+R code is in [edit_covariates.R](../../targets_pipeline/functions/edit_covariates.R).
 
-- `Supplementary_File_Figure_1.xlsx`
-- `Supplementary_File_Figure_2.xlsx`
-- `Supplementary_File_Figure_4.xlsx`
-- `Supplementary_File_Figure_5.xlsx`
-- `Supplementary_File_Metadata_Mappings.xlsx`
-
-Keep these filenames exactly. Refresh by copying from the Age_Clock
-`Supplementary_files/` submission set after any SI edit.
-
-## Report-only companions (not for journal upload)
-
-Sheets dropped from the submission workbooks but still useful for Quarto
-Extended Data / internal rebuilds:
-
-- `Supplementary_File_Figure_1_report_inputs.xlsx`
-- `Supplementary_File_Figure_2_report_inputs.xlsx`
-- `Supplementary_File_Figure_4_report_inputs.xlsx`
-- `Supplementary_File_Figure_5_report_inputs.xlsx`
-
-These use the same caption (row 1) + header (row 2) template as the journal
-files. `disease_data_grouped_further.csv` is a small auxiliary mapping table.
+The [revised figure reports](../../reports/README.md) use analytical inputs
+listed in the [data inventory](../../manifests/README.md).
+Earlier supplementary workbooks are available in the
+[pre-revision snapshot](https://github.com/MangiolaLaboratory/immuneBodyMap/tree/f1ffa11b5a156dcdf1f48c9f46bf86b91bb40094/vignettes/data/source_tables).

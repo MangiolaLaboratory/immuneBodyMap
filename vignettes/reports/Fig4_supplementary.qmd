@@ -1,0 +1,510 @@
+---
+title: "Figure 4 supplementary figures — clock and gene-overlap expansions"
+subtitle: "B-lineage Venn + gene–term matrix; per-tissue Strategy B scatters; Supplementary Figures S18–S20"
+date: today
+date-format: "DD MMM YYYY"
+title-block-banner: true
+author:
+  - name: Chen Zhan
+    orcid: 0000-0002-4794-8339
+    email: chen.zhan@adelaide.edu.au
+    affiliation:
+      - id: sgc
+        name: SAiGENCI, The University of Adelaide
+params:
+  fig_width_mm: 180
+  fig_height_mm: 170
+  pdf_dir: figure_pdf
+format:
+  html:
+    theme: minty
+    df-print: paged
+    code-line-numbers: true
+    embed-resources: true
+    code-fold: true
+    code-fold-default: true
+    toc: true
+    toc-location: left
+    toc-title: "Menu"
+knitr:
+  opts_chunk:
+    message: false
+    warning: false
+comments:
+  hypothesis:
+    theme: clean
+editor: source
+abstract: |
+  Supplementary artwork for Figure 4. Panel C expansions combine the B-lineage
+  Venn diagram and ORA gene–term matrix. Clock expansions (S18, S19 and S20) are
+  restricted to the Figure 2 age-50 shortlist of 16 tissues. Illustrator-friendly
+  PDFs are written under `figure_pdf/` at Nature Aging maximum size
+  (180 x 170 mm; S20 uses 180 x 128 mm).
+---
+
+```{r}
+#| label: setup
+#| include: false
+.path_file <- c(file.path("..", "R", "paths.R"), file.path("vignettes", "R", "paths.R"))
+.path_file <- .path_file[file.exists(.path_file)][1]
+if (is.na(.path_file)) stop("Cannot find vignettes/R/paths.R; render from vignettes/reports/.")
+source(.path_file)
+source("R/publication_helpers.R")
+source("R/fig4_inputs.R")
+source("R/fig4_clock.R")
+source("R/fig4_panel_c.R")
+
+suppressPackageStartupMessages({
+  library(ggplot2); library(patchwork); library(ggplotify); library(dplyr)
+  library(tidyr); library(stringr); library(readr); library(knitr)
+})
+theme_set(theme_multipanel)
+kbl <- function(x, digits = 3, ...) knitr::kable(x, digits = digits, ...)
+
+pdf_dir <- path_report_pdf_dir("figure_pdf")
+dir.create(pdf_dir, recursive = TRUE, showWarnings = FALSE)
+
+w_mm <- as.numeric(params$fig_width_mm)
+h_mm <- as.numeric(params$fig_height_mm)
+stopifnot(w_mm <= 180, h_mm <= 170)
+
+model_interaction <- path_sccomp_model("estimates_age_decade_interaction___L3___disease_FALSE___immune_only_TRUE.rds")
+cache_dir <- path_intermediate("fig2_major_revision", "model_cache")
+dir.create(cache_dir, recursive = TRUE, showWarnings = FALSE)
+count_data_int <- load_interaction_count_data(model_interaction, cache_dir)
+donor_map <- load_sample_donor_map(cache_dir, sample_ids = count_data_int$sample_id)
+ages_by_sample <- sample_age_years(unique(count_data_int$sample_id),
+                                   cache_path = file.path(cache_dir, "sample_age_years_hca_2024_2025.rds"))
+donor_prep <- prepare_tissue_donor_ages(count_data_int, donor_map, ages_by_sample, decade_max = 10L)
+fig2_elig <- fig2_tissue_eligibility(donor_prep)
+FIG2_TISSUES <- fig2_elig$tissue[fig2_elig$eligible]
+stopifnot(length(FIG2_TISSUES) == 16L, !anyDuplicated(FIG2_TISSUES))
+
+# Tissue palette used by Figure 4 panels E and F.
+tissue_palette <- c(
+  "Blood" = "#E6194B", "Bone marrow" = "#4363D8", "Breast" = "#F58231",
+  "Cardiovascular" = "#FFE119", "Cerebral cortex" = "#42D4F4",
+  "Female repro" = "#F032E6", "Skin" = "#BFEF45", "Large int" = "#9A6324",
+  "Liver" = "#800000", "Lymphatic" = "#808000", "Pharyngeal" = "#000075",
+  "Oesophagus" = "#FABED4", "Renal" = "#FFD8B1", "Respiratory" = "#AAFFC3",
+  "Sensory" = "#DCBEFF", "Small int" = "#A9A9A9", "Stomach" = "#000000",
+  "Spleen" = "#3CB44B", "Endocrine" = "#911EB4", "Trachea" = "#469990",
+  "Digestive" = "#C8B88A", "Adipose" = "#FF8C94", "Prostate" = "#1E90FF",
+  "Hindbrain" = "#2F4F4F", "Pancreas" = "#DAA520", "Gallbladder" = "#A04700"
+)
+
+# Map Fig4 short-label palette onto long tissue_groups keys (for E/F SI rebuilds).
+fig4_colours_for <- function(tissue_keys, fallback = NULL) {
+  cols <- setNames(unname(tissue_palette[short_tissue(tissue_keys)]), tissue_keys)
+  miss <- names(cols)[is.na(cols)]
+  if (length(miss) && !is.null(fallback)) {
+    cols[miss] <- unname(fallback[miss])
+  }
+  stopifnot(!anyNA(cols))
+  cols
+}
+
+tissue_legend_label <- function(x) {
+  labs <- unname(tissue_name_dict[x])
+  labs[is.na(labs)] <- x[is.na(labs)]
+  labs[x == "blood"] <- "External blood"
+  labs
+}
+
+tag_theme <- theme(
+  plot.tag = element_text(size = 9, face = "bold"),
+  plot.margin = margin(1, 1, 1, 1, "mm")
+)
+
+pdf_fig4c <- file.path(pdf_dir, "Supplementary_Figure_Fig4C_B_lineage_venn_gene_term_matrix.pdf")
+pdf_s7 <- file.path(pdf_dir, "Supplementary_Figure_S18_Fig4E_per_tissue_predicted_vs_chronological_age.pdf")
+pdf_I <- file.path(pdf_dir, "Supplementary_Figure_S19_Fig4E_lineage_clock_performance.pdf")
+pdf_II <- file.path(pdf_dir, "Supplementary_Figure_S20_Fig4E_cross_tissue_calibration.pdf")
+```
+
+::: {.callout-note}
+## Inputs
+
+* **Panel C Venn and gene–term matrix:** local Figure 4 SI cache, otherwise rebuilt from the gene-hypothesis table
+* **Clock predictions and performance tables:** local clock cache, otherwise fitted from the BootstrapCell blood clocks
+* **Tissue roster (E/F SI):** Figure 2 age-50 shortlist (`r length(FIG2_TISSUES)` tissues), recomputed from the interaction model
+* **PDF output:** `figure_pdf/` (Illustrator-friendly; max `r w_mm` x `r h_mm` mm)
+
+| SI figure | Main panel | Content |
+|---|---|---|
+| Fig4C SI | Fig. 4c | A Venn of B-lineage age-associated genes; B ORA gene–term matrix |
+| S18 | Fig. 4e | Per-tissue Strategy B facets (Fig2 16-tissue shortlist) |
+| S19 | Fig. 4e | Lineage-specific clock performance (Fig2 shortlist) |
+| S20 | Fig. 4e | Cross-tissue calibration / accuracy / robustness (Fig2 shortlist) |
+:::
+
+# Supplementary figure for Figure 4c — B-lineage Venn and gene–term matrix
+
+Main Figure 4c is the UpSet of population-level age-associated genes across cell types. The B-lineage overlap analysis supplies the Venn of plasma / memory B / naïve B gene sets and the gene–term matrix of significant GO BP / Reactome terms. Here those two publication plots are combined as panels A and B.
+
+```{r}
+#| label: fig4c-load
+fig4c_si <- load_fig4c_si()
+Plot__venn <- plot_fig4c_venn(fig4c_si$b_lineage_sets)
+Plot__matrix <- plot_fig4c_matrix(fig4c_si$matrix_terms)
+venn_counts <- fig4c_si$venn_counts
+matrix_terms <- fig4c_si$matrix_terms
+```
+
+```{r}
+#| label: fig4c-assemble
+#| fig-width: 7.1
+#| fig-height: 6.7
+# Drop panel titles; the SI caption carries the wording.
+venn_clean <- Plot__venn +
+  labs(title = NULL, subtitle = NULL) +
+  theme(plot.margin = margin(1, 1, 1, 1, "mm"))
+matrix_clean <- Plot__matrix &
+  theme(
+    plot.margin = margin(1, 1, 1, 1, "mm"),
+    legend.text = element_text(size = 5.5),
+    legend.title = element_text(size = 6),
+    axis.text.x = element_text(size = 5),
+    axis.text.y = element_text(size = 5)
+  )
+
+# Empty space on the right shrinks Venn width toward square.
+venn_row <- (venn_clean + plot_spacer()) +
+  plot_layout(widths = c(1, 1))
+Plot_Fig4C_SI <- (venn_row / wrap_elements(full = matrix_clean)) +
+  plot_layout(heights = c(1.00, 1.20)) +
+  plot_annotation(tag_levels = "A") &
+  tag_theme
+Plot_Fig4C_SI
+```
+
+```{r}
+#| label: fig4c-pdf
+save_illustrator_pdf(Plot_Fig4C_SI, pdf_fig4c, width_mm = w_mm, height_mm = h_mm)
+```
+
+PDF written to ``r basename(pdf_fig4c)`` (`r w_mm` x `r h_mm` mm).
+
+```{r}
+#| label: fig4c-counts
+venn_counts |> kbl(caption = "B-lineage Venn exclusive / inclusive region counts")
+matrix_terms |>
+  count(overlap, name = "n_representative_terms") |>
+  kbl(caption = "Gene-term matrix representative terms by pairwise overlap")
+```
+
+### Caption (for `SUPPLEMENTARY_immune_ageing`)
+
+**Supplementary Figure | B-lineage age-associated gene overlaps and ORA gene–term matrix supporting Figure 4c.** A, Venn diagram of genes with posterior-supported population-level age associations in plasma, memory B and naïve B cells. Circle totals are the single-population gene counts; numbers in overlapping regions are exclusive partitions. Inclusive pairwise overlaps used for over-representation analysis (ORA) equal the pairwise-only region plus the triple overlap. B, Gene–term matrix of GO BP and Reactome terms with adjusted P < 0.05 in at least one default (hit-term BH) analysis of a direction-concordant pairwise overlap. Left: blue cells mark query genes annotated to the term (annotation membership, not pathway activity). Each row is one representative term; terms with identical contributors are collapsed and their number is given in the row label. Right: adjusted P of the representative term under three analyses (collection-wide hit-term BH, tested-gene hit-term BH, and tested-gene all-eligible BH); red cells have adjusted P < 0.05.
+
+# Supplementary Figure S18 — Per-tissue predicted versus chronological age (Figure 4e)
+
+Main Figure 4e overlays tissue-specific regression lines on Strategy B median predictions (blood points in grey). This SI figure restores each **Figure 2 shortlisted** tissue as its own facet (tissues filtered from Figure 2 are omitted), using the same Strategy B records, identity line, linear fit and tissue colour schema as Panel E.
+
+```{r}
+#| label: s7-data
+clock_results <- load_clock_results()
+clock_E_raw <- clock_results$panel_E
+
+# Keep Fig2 shortlist order; drop filtered tissues and empty/NA keys.
+tissue_levels_E_plot <- unique(as.character(clock_E_raw$tissue))
+tissue_levels_S7 <- intersect(FIG2_TISSUES, unique(as.character(clock_E_raw$tissue)))
+# Prefer Panel E colour-break order among the shortlist, then any remaining Fig2 tissues.
+tissue_levels_S7 <- c(
+  intersect(tissue_levels_E_plot, tissue_levels_S7),
+  setdiff(tissue_levels_S7, tissue_levels_E_plot)
+)
+stopifnot(length(tissue_levels_S7) >= 1L)
+
+clock_E <- clock_E_raw |>
+  mutate(tissue = as.character(tissue)) |>
+  filter(tissue %in% tissue_levels_S7) |>
+  mutate(tissue = factor(tissue, levels = tissue_levels_S7))
+
+tissues_fig2_no_s7 <- setdiff(FIG2_TISSUES, tissue_levels_S7)
+tissues_dropped_s7 <- setdiff(
+  unique(as.character(clock_E_raw$tissue)),
+  c(FIG2_TISSUES, NA_character_)
+)
+tissues_dropped_s7 <- tissues_dropped_s7[!is.na(tissues_dropped_s7)]
+
+tissue_colors <- setNames(
+  unname(tissue_palette[short_tissue(levels(clock_E$tissue))]),
+  levels(clock_E$tissue)
+)
+stopifnot(!anyNA(tissue_colors))
+
+perf <- clock_results$perf_B_pooled |>
+  filter(tissue %in% levels(clock_E$tissue)) |>
+  transmute(
+    tissue = factor(tissue, levels = levels(clock_E$tissue)),
+    n = n_donors,
+    correlation = pearson,
+    r_squared = pearson^2,
+    rmse_identity = RMSE,
+    mae_identity = MAE,
+    # ASCII annotations for Illustrator-editable PDF text.
+    metric_label = sprintf(
+      "n=%s\nr=%.2f; R^2=%.2f\nRMSE=%.1f; MAE=%.1f",
+      format(n, big.mark = ","), correlation, r_squared, rmse_identity, mae_identity
+    )
+  )
+
+facet_labs <- setNames(tissue_legend_label(levels(clock_E$tissue)), levels(clock_E$tissue))
+n_records <- nrow(clock_E)
+n_tissues <- n_distinct(clock_E$tissue)
+```
+
+Figure 2 shortlist: `r length(FIG2_TISSUES)` tissues. S18 artwork: `r n_tissues` with Strategy B records`r if (length(tissues_fig2_no_s7)) paste0("; no Panel E records for ", paste(short_tissue(tissues_fig2_no_s7), collapse = ", ")) else ""`. Dropped (not in Fig2 shortlist): `r if (length(tissues_dropped_s7)) paste(short_tissue(tissues_dropped_s7), collapse = ", ") else "none"`.
+
+```{r}
+#| label: s7-plot
+#| fig-width: 7.1
+#| fig-height: 6.7
+age_lim <- range(c(clock_E$age_years, clock_E$pred), na.rm = TRUE)
+fit_ok <- clock_E |>
+  group_by(tissue) |>
+  filter(n_distinct(age_years) >= 2) |>
+  ungroup()
+
+Plot_S7 <- ggplot(clock_E, aes(age_years, pred)) +
+  # Blood: grey points (Panel E convention); other tissues: tissue-coloured points.
+  geom_point(
+    data = ~ filter(.x, tissue == "blood"),
+    colour = "grey50", alpha = 0.15, size = 0.35, shape = 16
+  ) +
+  geom_point(
+    data = ~ filter(.x, tissue != "blood"),
+    aes(colour = tissue), alpha = 0.25, size = 0.35, shape = 16
+  ) +
+  geom_smooth(
+    data = fit_ok,
+    aes(colour = tissue, linewidth = tissue == "blood"),
+    method = "lm", formula = y ~ x, se = FALSE
+  ) +
+  geom_abline(intercept = 0, slope = 1, linetype = "dashed", linewidth = 0.25, colour = "grey40") +
+  geom_text(
+    data = perf,
+    aes(x = -Inf, y = Inf, label = metric_label),
+    inherit.aes = FALSE,
+    hjust = -0.05, vjust = 1.1, size = 1.8, lineheight = 0.9, colour = "grey20"
+  ) +
+  scale_colour_manual(
+    values = tissue_colors, breaks = names(tissue_colors),
+    labels = facet_labs, guide = "none"
+  ) +
+  scale_linewidth_manual(values = c(`TRUE` = 0.7, `FALSE` = 0.35), guide = "none") +
+  facet_wrap(
+    ~tissue, ncol = 5,
+    labeller = labeller(tissue = facet_labs)
+  ) +
+  coord_cartesian(xlim = age_lim, ylim = c(0, 100)) +
+  labs(x = "Actual age (years)", y = "Predicted age (years)") +
+  theme(
+    strip.text = element_text(size = 5.5, margin = margin(1, 1, 1, 1, "pt")),
+    axis.text = element_text(size = 5),
+    axis.title = element_text(size = 6.5),
+    panel.spacing = unit(2, "pt"),
+    plot.margin = margin(1, 1, 1, 1, "mm")
+  )
+Plot_S7
+```
+
+```{r}
+#| label: s7-pdf
+save_illustrator_pdf(Plot_S7, pdf_s7, width_mm = w_mm, height_mm = h_mm)
+```
+
+PDF written to ``r basename(pdf_s7)`` (`r w_mm` x `r h_mm` mm).
+
+```{r}
+#| label: s7-table
+perf |>
+  mutate(tissue_label = facet_labs[as.character(tissue)]) |>
+  transmute(tissue_label, n, correlation, r_squared, rmse_identity, mae_identity) |>
+  arrange(desc(n)) |>
+  kbl(digits = 3, caption = "Strategy B pooled performance per tissue (facet annotations)")
+```
+
+### Caption (for `SUPPLEMENTARY_immune_ageing`)
+
+**Supplementary Figure S18 | Per-tissue blood-clock predicted versus chronological age for Figure 2 shortlisted tissues.** Chronological age plotted against Strategy B blood-clock-predicted age (median across 50 repeats per donor × tissue × lineage) for `r format(n_records, big.mark = ",")` retained prediction records from five immune-cell-family clocks across `r n_tissues` tissues from the Figure 2 age-50 shortlist (`r length(FIG2_TISSUES)` tissues; tissues filtered from Figure 2 omitted`r if (length(tissues_fig2_no_s7)) paste0("; ", paste(short_tissue(tissues_fig2_no_s7), collapse = ", "), " have no Strategy B Panel E records") else ""`). Each point represents one Strategy B record; individual donors can contribute multiple points (one per lineage). Dashed lines denote identity (*y* = *x*), and solid lines denote tissue-specific linear fits (`lm`). Blood points are shown in grey (as in Figure 4e); non-blood points and fit lines use the Figure 4e tissue colour schema. Facet annotations report the number of Strategy B records (*n*), Pearson’s *r*, *R*^2, root-mean-square error (RMSE) and mean absolute error (MAE) versus chronological age from the pooled Strategy B performance table.
+
+# Supplementary Figures S19 and S20 — rebuild with Figure 4 tissue colours
+
+Rebuilt from the clock SI tables with the Figure 4 tissue colour schema and
+restricted to the Figure 2 age-50 tissue shortlist. S19 also raises panel A so
+lineage facets are nearer square, and packs the tissue legend into more columns
+(at most three rows).
+
+```{r}
+#| label: ef-si-inputs
+#| include: false
+LINEAGES <- clock_results$LINEAGES
+# Keep clock display order, but only Figure 2 shortlisted tissues.
+TISSUE_ORDER <- intersect(clock_results$TISSUE_ORDER, FIG2_TISSUES)
+TISSUE_ORDER <- c(TISSUE_ORDER, setdiff(FIG2_TISSUES, TISSUE_ORDER))
+stopifnot(length(TISSUE_ORDER) >= 1L, all(TISSUE_ORDER %in% FIG2_TISSUES))
+TISSUE_COLOURS_FIG4 <- fig4_colours_for(TISSUE_ORDER)
+
+# Plot builders (defines theme_multipanel temporarily; restore Fig4 theme after).
+theme_fig4 <- theme_multipanel
+source("R/fig4_clock_si_plots.R", local = FALSE)
+theme_multipanel <- theme_fig4
+theme_set(theme_multipanel)
+pub_labels_compact <- simple_tissue_labels(TISSUE_ORDER, compact = TRUE)
+
+ensemble <- clock_results$ensemble |> filter(tissue %in% TISSUE_ORDER)
+perf_rep <- clock_results$perf_rep |> filter(tissue %in% TISSUE_ORDER)
+perf_rep_pooled <- clock_results$perf_rep_pooled |> filter(tissue %in% TISSUE_ORDER)
+band_summary_pooled <- clock_results$band_summary_pooled |> filter(tissue %in% TISSUE_ORDER)
+if (!"a0" %in% names(perf_rep_pooled)) perf_rep_pooled$a0 <- clock_results$a0
+
+tissues_dropped_ef <- setdiff(clock_results$TISSUE_ORDER, FIG2_TISSUES)
+```
+
+E/F SI tissue roster: `r length(TISSUE_ORDER)` of `r length(FIG2_TISSUES)` Figure 2 shortlisted tissues. Dropped from extension order (not in Fig2 shortlist): `r if (length(tissues_dropped_ef)) paste(short_tissue(tissues_dropped_ef), collapse = ", ") else "none"`.
+
+# Supplementary Figure S19 — Lineage-specific ageing clock performance
+
+```{r}
+#| label: supplI
+#| fig-width: 7.1
+#| fig-height: 6.7
+tissues_fit <- ensemble |>
+  group_by(tissue, lineage) |>
+  filter(n_distinct(age_years) >= 2) |>
+  ungroup() |>
+  pull(tissue) |>
+  unique()
+tissues_pearson <- perf_rep |>
+  filter(is.finite(pearson)) |>
+  pull(tissue) |>
+  unique()
+tissues_si <- tissue_levels_present(union(tissues_fit, tissues_pearson), TISSUE_ORDER)
+
+p_lineage_noleg <- plot_age_scatter(
+  ensemble, by = c("tissue", "lineage"),
+  TISSUE_COLOURS = TISSUE_COLOURS_FIG4, TISSUE_ORDER = TISSUE_ORDER,
+  legend_position = "none",
+  xlab = "Actual age (years)",
+  ylab = "Predicted age (years)",
+  fixed_coords = FALSE,
+  legend_tissues = tissues_si
+) +
+  facet_grid(~ factor(lineage, LINEAGES), scales = "fixed") +
+  # Absolute square panels; bake via ggplotGrob before patchwork.
+  ggh4x::force_panelsizes(rows = unit(30, "mm"), cols = unit(30, "mm")) +
+  theme(
+    legend.position = "none",
+    strip.text = element_text(size = 7, face = "bold", margin = margin(1, 1, 1, 1)),
+    plot.margin = margin(0, 2, 0, 2),
+    axis.title = element_text(size = 7),
+    axis.title.x = element_text(margin = margin(t = 2)),
+    panel.spacing.x = unit(1.2, "mm")
+  )
+
+p_pearson <- plot_pearson_by_tissue(
+  perf_rep |> filter(tissue %in% tissues_si),
+  pub_labels_compact, TISSUE_COLOURS_FIG4, tissues_si, LINEAGES
+) +
+  theme(
+    strip.text = element_blank(),
+    strip.background = element_blank(),
+    plot.margin = margin(1, 2, 2, 2)
+  )
+
+# <=3 rows: ncol = ceil(n/3).
+n_leg <- length(tissues_si)
+ncol_leg <- as.integer(ceiling(n_leg / 3))
+p_legend <- build_tissue_legend_plot(
+  tissues_si, TISSUE_COLOURS_FIG4, pub_labels_compact,
+  ncol = ncol_leg, title = "Tissue",
+  col_pitch = 2.45, label_size = 1.65
+)
+
+p_lineage_tagged <- p_lineage_noleg +
+  labs(tag = "A") +
+  theme(
+    plot.tag = element_text(size = 9, face = "bold"),
+    plot.tag.position = c(0.01, 0.99),
+    plot.margin = margin(2, 2, 0, 2)
+  )
+p_pearson_tagged <- p_pearson +
+  labs(tag = "B") +
+  theme(
+    plot.tag = element_text(size = 9, face = "bold"),
+    plot.tag.position = c(0.01, 0.99),
+    plot.margin = margin(1, 2, 2, 2)
+  )
+
+# Grob-bake A so force_panelsizes does not break patchwork; room for 2-3 legend rows.
+Plot_Suppl_I <- (
+  wrap_elements(full = ggplotGrob(p_lineage_tagged)) /
+    p_legend /
+    p_pearson_tagged
+) +
+  plot_layout(heights = c(1.90, 0.36, 1.30)) +
+  plot_annotation(theme = theme(plot.margin = margin(1, 4, 1, 2)))
+Plot_Suppl_I
+```
+
+```{r}
+#| label: supplI-pdf
+save_illustrator_pdf(Plot_Suppl_I, pdf_I, width_mm = w_mm, height_mm = h_mm)
+```
+
+PDF written to ``r basename(pdf_I)`` (`r w_mm` x `r h_mm` mm). Legend columns: `r ncol_leg` (tissues = `r n_leg`).
+
+### Caption (for `SUPPLEMENTARY_immune_ageing`)
+
+**Supplementary Figure S19 | Lineage-specific ageing clock performance.** A, Strategy B median predictions with tissue-specific regression lines and identity line for each of the five blood-trained lineage clocks (CD4T, CD8T, MONO, NK, B) restricted to the Figure 2 age-50 tissue shortlist (`r length(TISSUE_ORDER)` tissues); shared tissue legend using the Figure 4e colour schema. B, Horizontal Pearson-*r* boxplots across 50 repeats by tissue and lineage. Compact tissue labels are used in the figure; donor and study counts are retained in the supporting tables.
+
+# Supplementary Figure S20 — Cross-tissue calibration, accuracy and robustness
+
+```{r}
+#| label: supplII
+#| fig-width: 7.1
+#| fig-height: 5.0
+Plot_Suppl_II <- plot_performance_multipanel(
+  perf_rep_pooled, band_summary_pooled,
+  pub_labels_compact, TISSUE_COLOURS_FIG4, TISSUE_ORDER
+)
+excl <- tibble(tissue = empty_performance_tissues(perf_rep_pooled, band_summary_pooled))
+Plot_Suppl_II
+```
+
+```{r}
+#| label: supplII-pdf
+# Preserve the five-panel aspect; width capped at 180 mm, height 128 mm (< 170 mm max).
+save_illustrator_pdf(Plot_Suppl_II, pdf_II, width_mm = w_mm, height_mm = 128)
+```
+
+PDF written to ``r basename(pdf_II)`` (`r w_mm` x 128 mm).
+
+```{r}
+#| label: supplII-excluded
+if (nrow(excl)) {
+  excl |> kbl(caption = "Tissues omitted from Supplementary Figure S20 artwork (empty for all five metrics)")
+} else {
+  knitr::asis_output("No tissues excluded from Supplementary Figure S20 artwork.")
+}
+```
+
+### Caption (for `SUPPLEMENTARY_immune_ageing`)
+
+**Supplementary Figure S20 | Cross-tissue calibration, accuracy and robustness.** A, Calibration slope (unitless). B, Intercept centred at *a*_0 = 50 years. C, Mean absolute error (MAE; years). D, Residual RMS around the tissue-specific fitted line (years). E, Mean fitted-line IQR width across repeats (years; lollipop). Observation unit for A–D: tissue × repeat with the five clocks pooled. Restricted to the Figure 2 age-50 tissue shortlist (`r length(TISSUE_ORDER)` tissues). Panel E summarises tissue-level mean IQR width of repeat-specific fitted lines on the common age grid. Solid reference (A): slope = 0. Dashed: ideal calibration (slope = 1; intercept = 0). Dotted: external-blood median across repeats. Tissue colours match Figure 4e. Tissues with no valid estimates for any of the five publication metrics are omitted from the artwork`r if (nrow(excl)) paste0(" (", paste(excl$tissue, collapse = ", "), ")") else ""` but retained in supporting tables.
+
+# Methods notes
+
+* Panel C Venn sits left with an empty right spacer (near-square width); the gene–term matrix spans the full width.
+* S18 / S19 / S20 use only the Figure 2 age-50 shortlist (`r length(FIG2_TISSUES)` tissues); tissues filtered from Figure 2 are removed from the artwork.
+* S19 / S20 are rebuilt from the clock SI tables with Figure 4e tissue colours.
+* Panel E / S18 / S19–S20 use Strategy B (median predicted age across 50 repeats).
+* Nature Aging size: max 180 × 170 mm. S20 keeps height 128 mm to avoid distorting its five-panel layout.
+
+## Session info
+
+```{r}
+sessionInfo()
+```

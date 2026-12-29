@@ -1,0 +1,475 @@
+---
+title: "Supplementary Figures S7 and S8 — Figure 2 trajectory expansions"
+subtitle: "S7 expands body-level Figure 2C; S8 expands respiratory Figure 2F"
+date: today
+date-format: "DD MMM YYYY"
+title-block-banner: true
+author:
+  - name: Chen Zhan
+    orcid: 0000-0002-4794-8339
+    email: chen.zhan@adelaide.edu.au
+    affiliation:
+      - id: sgc
+        name: SAiGENCI, The University of Adelaide
+params:
+  seed: 42
+  # Nature Ageing SI / Extended Data: max 180 mm wide x 170 mm tall
+  fig_width_mm: 180
+  fig_height_mm: 170
+  font_family: "Liberation Sans"
+  pdf_dir: figure_pdf
+format:
+  html:
+    theme: minty
+    df-print: paged
+    code-line-numbers: true
+    embed-resources: true
+    code-fold: true
+    code-fold-default: true
+    toc: true
+    toc-location: left
+    toc-title: "Menu"
+knitr:
+  opts_chunk:
+    message: false
+    warning: false
+comments:
+  hypothesis:
+    theme: clean
+editor: source
+abstract: |
+  Supplementary expansions of revised Figure 2 panels C and F. Main-figure panels
+  show FDR-shortlisted cell types; these SI figures retain every modelled immune
+  cell type (cytotoxic excluded), split into positive versus negative age-50
+  composition effects. Styling matches `Fig2.qmd`. Illustrator-friendly PDFs are
+  written under `figure_pdf/` at Nature Aging maximum size (180 x 170 mm).
+---
+
+```{r}
+#| label: setup
+#| include: false
+.path_file <- c(file.path("..", "R", "paths.R"), file.path("vignettes", "R", "paths.R"))
+.path_file <- .path_file[file.exists(.path_file)][1]
+if (is.na(.path_file)) stop("Cannot find vignettes/R/paths.R; render from vignettes/reports/.")
+source(.path_file)
+source("R/publication_helpers.R")
+
+earlier_decades <- AGE_GROUPS_V2$earlier
+later_decades <- AGE_GROUPS_V2$later
+reference_decade <- AGE_GROUPS_V2$reference
+stopifnot(identical(as.integer(earlier_decades), 1:5),
+          identical(as.integer(later_decades), 6:10),
+          identical(as.integer(reference_decade), 5L))
+
+report_seed <- 42L
+model_interaction <- path_sccomp_model("estimates_age_decade_interaction___L3___disease_FALSE___immune_only_TRUE.rds")
+model_random_effect <- path_sccomp_model("estimates_age_decade___L3___disease_FALSE___immune_only_TRUE.rds")
+cache_dir <- path_intermediate("fig2_major_revision", "model_cache")
+pdf_dir <- path_report_pdf_dir("figure_pdf")
+dir.create(pdf_dir, recursive = TRUE, showWarnings = FALSE)
+dir.create(cache_dir, recursive = TRUE, showWarnings = FALSE)
+
+sccomp_build <- use_publication_sccomp(file.path(cache_dir, "sccomp_model_cache"), file.path(cache_dir, "stan_output"))
+
+suppressPackageStartupMessages({
+  library(ggplot2); library(patchwork); library(ggbeeswarm); library(ggh4x); library(knitr)
+})
+theme_set(theme_multipanel)
+kbl <- function(x, digits = 3, ...) knitr::kable(x, digits = digits, ...)
+n_of <- function(x) format(x, big.mark = ",")
+
+w_mm <- as.numeric(180)
+h_mm <- as.numeric(170)
+stopifnot(w_mm <= 180, h_mm <= 170)
+
+# Nature Ageing SI figure IDs matching SUPPLEMENTARY_immune_ageing (updated content).
+s2_pdf <- file.path(pdf_dir, "Supplementary_Figure_S7_Fig2C_body_age_trajectories_all_cell_types.pdf")
+s3_pdf <- file.path(pdf_dir, "Supplementary_Figure_S8_Fig2F_respiratory_age_trajectories_all_cell_types.pdf")
+```
+
+::: {.callout-note}
+## Inputs
+
+* **Interaction model** (tissue / Panel F): `estimates_age_decade_interaction___L3___disease_FALSE___immune_only_TRUE.rds`
+* **Random-effect model** (body / Panel C): `estimates_age_decade___L3___disease_FALSE___immune_only_TRUE.rds`
+* **Caches:** local Figure 2 stages; recomputed from the fitted sccomp models when absent
+* **PDF output:** `figure_pdf/` (Illustrator-friendly; max `r w_mm` x `r h_mm` mm)
+
+| SI figure | Main panel | Content |
+|---|---|---|
+| S7 | Fig. 2c | Body-level age-decade boxplots for **all** cell types (A positive, B negative) |
+| S8 | Fig. 2f | Respiratory age-decade trajectories for **all** cell types (A positive, B negative) |
+:::
+
+# Setup and model stages
+
+Reuse the revised Figure 2 age-50 stages. Only body predictions / adjusted samples (Panel C) and respiratory tissue predictions / tests (Panel F) are required.
+
+```{r}
+#| label: compute-stages
+RE <- run_model_stages(
+  model_random_effect,
+  list(
+    meta = re_stage_meta,
+    body_test_sexavg = function(est, ctx) re_stage_body_test(est, ctx, earlier = earlier_decades, later = later_decades),
+    body_pred = re_stage_body_pred,
+    body_adjusted = re_stage_body_adjusted
+  ),
+  cache_dir, report_seed,
+  stage_files = c(
+    meta = "meta.rds",
+    body_test_sexavg = paste0("body_test_sexavg_", age_group_tag(earlier_decades, later_decades), ".rds"),
+    body_pred = "body_pred.rds",
+    body_adjusted = "body_adjusted.rds"
+  )
+)
+
+INT <- run_model_stages(
+  model_interaction,
+  list(
+    meta = int_stage_meta,
+    tissue_test = function(est, ctx) int_stage_tissue_test(est, ctx, earlier = earlier_decades, later = later_decades),
+    tissue_pred_draws_sex_na = int_stage_tissue_pred_draws_sex_na
+  ),
+  cache_dir, report_seed,
+  stage_files = c(
+    meta = "meta.rds",
+    tissue_test = paste0("tissue_test_", age_group_tag(earlier_decades, later_decades), ".rds"),
+    tissue_pred_draws_sex_na = "tissue_pred_draws_sex_na.rds"
+  )
+)
+```
+
+```{r}
+#| label: shared-plot-helpers
+#| include: false
+# Display-only: pool decades >= 9 into one x-bin ("9+"). Contrasts stay 1-5 vs 6-10.
+decade_display_bin <- function(decade, merge_from = 9L) {
+  d <- as.integer(decade)
+  ifelse(d >= merge_from, paste0(merge_from, "+"), as.character(d))
+}
+
+# Same trajectory builder as Fig2 Panel C, but one direction at a time (SI A/B).
+plot_body_trajectory_one <- function(roster, dots_df, fill,
+                                     lims_from = c("box_and_dots", "box", "free"),
+                                     ylab = "Proportion (adjusted)",
+                                     ncol = 5L, point_size = 0.15, cap_q = 0.90,
+                                     merge_decade_from = 9L) {
+  lims_from <- match.arg(lims_from)
+  stopifnot(nrow(roster) > 0L)
+  strip_lab <- function(L3, FDR) sprintf("%s (FDR %s)", short_cell(L3), fmt_fdr(FDR))
+  strips <- roster |>
+    mutate(fill = fill, strip = factor(strip_lab(L3, FDR), strip_lab(L3, FDR)))
+  raw_decs <- sort(unique(as.integer(RE$body_pred$decade)))
+  merge_lab <- paste0(merge_decade_from, "+")
+  dec_levels <- c(as.character(raw_decs[raw_decs < merge_decade_from]), merge_lab)
+  box <- RE$body_pred |>
+    inner_join(strips |> select(L3, strip, fill), by = "L3") |>
+    mutate(decade = factor(decade_display_bin(decade, merge_decade_from), levels = dec_levels))
+  dots <- dots_df |>
+    inner_join(strips |> select(L3, strip), by = "L3") |>
+    mutate(decade = factor(decade_display_bin(decade, merge_decade_from), levels = dec_levels))
+  if (!is.null(cap_q)) {
+    dots <- dots |>
+      group_by(L3) |>
+      mutate(proportion = pmin(proportion, quantile(proportion, cap_q, na.rm = TRUE))) |>
+      ungroup()
+  }
+  dots_layer <- ggbeeswarm::geom_quasirandom(
+    data = dots, width = 0.3, colour = "grey60", shape = 16,
+    size = point_size, alpha = 0.65, stroke = 0
+  )
+  p <- ggplot(mapping = aes(decade, proportion)) +
+    dots_layer +
+    geom_boxplot(
+      data = box, aes(fill = fill), outlier.shape = NA, alpha = 0.5,
+      linewidth = 0.15, width = 0.7
+    ) +
+    scale_fill_identity() +
+    facet_wrap2(~strip, ncol = ncol, scales = "free_y", axes = "y",
+                strip = strip_vanilla(clip = "off")) +
+    scale_x_discrete(drop = FALSE) +
+    labs(x = "Age decade", y = ylab) +
+    theme(
+      panel.spacing.x = unit(3, "pt"),
+      panel.spacing.y = unit(4, "pt"),
+      plot.margin = margin(1, 1, 1, 1, "pt"),
+      strip.text = element_text(
+        size = 5, margin = margin(t = 0.5, b = 1, unit = "pt"), lineheight = 0.9
+      ),
+      axis.text.x = element_text(size = 5),
+      axis.text.y = element_text(size = 5),
+      axis.title = element_text(size = 6.5)
+    )
+  lims_box <- box |>
+    group_by(strip, decade) |>
+    summarise(
+      lo = boxplot.stats(proportion)$stats[1],
+      hi = boxplot.stats(proportion)$stats[5],
+      .groups = "drop"
+    )
+  lims_dots <- dots |>
+    group_by(strip, decade) |>
+    summarise(
+      lo = min(proportion, na.rm = TRUE),
+      hi = max(proportion, na.rm = TRUE),
+      .groups = "drop"
+    )
+  if (lims_from == "box") {
+    lims <- lims_box |>
+      group_by(strip) |>
+      summarise(lo = asin(sqrt(max(min(lo), 0))), hi = asin(sqrt(max(hi))), .groups = "drop")
+    expand_y <- expansion(mult = 0)
+    pad_frac <- 0.15
+  } else {
+    lims <- bind_rows(lims_box, lims_dots) |>
+      group_by(strip) |>
+      summarise(lo = asin(sqrt(max(min(lo), 0))), hi = asin(sqrt(max(hi))), .groups = "drop")
+    expand_y <- if (lims_from == "free") expansion(mult = c(0, 0.05)) else expansion(mult = 0)
+    pad_frac <- if (lims_from == "free") 0 else 0.15
+  }
+  lims <- lims |>
+    mutate(
+      pad = pad_frac * pmax(hi - lo, 0.01),
+      lo = sin(pmax(lo - pad, 0))^2,
+      hi = sin(pmin(hi + pad, pi / 2))^2
+    )
+  y_scales <- map(seq_len(nrow(lims)), function(i) {
+    rlang::new_formula(
+      rlang::expr(strip == !!as.character(lims$strip[i])),
+      scale_y_continuous(
+        trans = asin_sqrt_trans, limits = c(lims$lo[i], lims$hi[i]),
+        labels = drop_lead_zero, oob = scales::oob_keep, expand = expand_y
+      )
+    )
+  })
+  p + facetted_pos_scales(y = y_scales)
+}
+
+# Same respiratory line builder as Fig2 Panel F, one direction at a time.
+resp_col <- c("Increasing" = "#B24A3B", "Decreasing" = "#377EB8")
+plot_resp_trajectory_one <- function(df, draws, meta, status_label, ncol = 5L) {
+  stopifnot(nrow(meta) > 0L)
+  strip_lab <- function(L3, cell_short, FDR) {
+    sprintf("%s (FDR %s)", cell_short, fmt_fdr(FDR))
+  }
+  meta_row <- meta |>
+    arrange(FDR, desc(abs(effect))) |>
+    mutate(strip_key = factor(
+      strip_lab(L3, cell_short, FDR),
+      strip_lab(L3, cell_short, FDR)
+    ))
+  dfi <- df |>
+    select(-any_of(c("strip", "strip_key"))) |>
+    inner_join(meta_row |> select(L3, strip_key), by = "L3")
+  drawsi <- draws |>
+    select(-any_of(c("strip", "strip_key"))) |>
+    inner_join(meta_row |> select(L3, strip_key), by = "L3")
+  ggplot(dfi, aes(decade, mean)) +
+    geom_line(
+      data = drawsi, aes(y = proportion, group = .draw),
+      colour = "grey60", alpha = 0.12, linewidth = 0.05
+    ) +
+    geom_line(aes(colour = status), linewidth = 0.25) +
+    scale_colour_manual(values = resp_col, name = NULL, breaks = names(resp_col)) +
+    scale_x_continuous(breaks = 1:10) +
+    scale_y_continuous(
+      trans = asin_sqrt_trans, labels = drop_lead_zero,
+      expand = expansion(mult = c(0, 0.05))
+    ) +
+    facet_wrap2(
+      ~strip_key, ncol = ncol, scales = "free_y", axes = "y",
+      strip = strip_vanilla(clip = "off")
+    ) +
+    labs(x = "Age decade", y = "Proportion") +
+    theme(
+      legend.position = "none",
+      panel.spacing.x = unit(2, "pt"),
+      panel.spacing.y = unit(3, "pt"),
+      plot.margin = margin(1, 1, 1, 1, "pt"),
+      strip.text.x.top = element_text(
+        size = 5, margin = margin(t = 0.5, b = 1, unit = "pt"), lineheight = 0.9
+      ),
+      axis.text.x = element_text(size = 5),
+      axis.text.y = element_text(size = 5),
+      axis.title = element_text(size = 6.5),
+      axis.ticks.y.left = element_line(linewidth = 0.1),
+      axis.ticks.x.bottom = element_line(linewidth = 0.1)
+    )
+}
+
+tag_theme <- theme(
+  plot.tag = element_text(size = 9, face = "bold"),
+  plot.margin = margin(1, 1, 1, 1, "mm")
+)
+```
+
+# Supplementary Figure S7 — Fig. 2c body trajectories (all cell types)
+
+Main Figure 2c shows FDR &lt; 0.05 body-level trajectories (plus the CD4 naive\* exception). This SI figure keeps **every** modelled immune cell type (`cytotoxic` excluded), split by the sign of the age-50 body-level composition contrast.
+
+```{r}
+#| label: s2-data
+body_stats <- RE$body_test_sexavg$stats |>
+  filter(L3 != "cytotoxic") |>
+  arrange(FDR, desc(abs(effect)))
+roster_pos <- body_stats |> filter(effect > 0)
+roster_neg <- body_stats |> filter(effect < 0)
+stopifnot(nrow(roster_pos) + nrow(roster_neg) == nrow(body_stats))
+
+dots_adj <- RE$body_adjusted |>
+  transmute(
+    sample_id, L3, decade, sex, tissue_groups,
+    proportion = pmin(pmax(adjusted_proportion, 0), 1)
+  )
+
+n_pos <- nrow(roster_pos)
+n_neg <- nrow(roster_neg)
+ncol_s2 <- 5L
+```
+
+Boxes: `sccomp_predict` on decades with sex and ethnicity averaged (`RE$body_pred`). Grey circles: sample-level proportions from `sccomp_remove_unwanted_effects` (`RE$body_adjusted`). **Display only:** decades ≥9 pooled as `9+`. Adjusted jitter capped per cell type at the 90th percentile. Cell types ordered by Bayesian FDR within each panel.
+
+```{r}
+#| label: s2-plots
+#| fig-width: 7.1
+#| fig-height: 6.7
+Plot_S2_A <- plot_body_trajectory_one(
+  roster_pos, dots_adj, fill = "#F8766D", ncol = ncol_s2
+)
+Plot_S2_B <- plot_body_trajectory_one(
+  roster_neg, dots_adj, fill = "#ADD8E6", ncol = ncol_s2
+)
+
+# Height share tracks facet-row count so the denser panel gets more vertical space.
+rows_pos <- ceiling(n_pos / ncol_s2)
+rows_neg <- ceiling(n_neg / ncol_s2)
+Plot_S2 <- (Plot_S2_A / Plot_S2_B) +
+  plot_layout(heights = c(rows_pos, rows_neg)) +
+  plot_annotation(tag_levels = "A") &
+  tag_theme
+Plot_S2
+```
+
+```{r}
+#| label: s2-pdf
+save_illustrator_pdf(Plot_S2, s2_pdf, width_mm = w_mm, height_mm = h_mm)
+```
+
+PDF written to ``r basename(s2_pdf)`` (`r w_mm` x `r h_mm` mm; Illustrator-friendly via `save_illustrator_pdf()`).
+
+```{r}
+#| label: s2-roster-table
+bind_rows(
+  roster_pos |> mutate(panel = "A (positive)"),
+  roster_neg |> mutate(panel = "B (negative)")
+) |>
+  transmute(panel, L3, cell_short = short_cell(L3), effect, lower, upper, FDR) |>
+  kbl(digits = 3, caption = "Supplementary Figure S7 roster (all body-level cell types)")
+```
+
+### Caption (for `SUPPLEMENTARY_immune_ageing`)
+
+**Supplementary Figure S7 | Age-decade boxplots for all later-life-enriched and depleted immune cell types underlying Figure 2c.** A, Distributions for `r n_pos` cell types with a positive body-level sccomp composition contrast. B, Distributions for `r n_neg` cell types with a negative contrast. Direction is defined by the posterior mean of the mean age-decade coefficient for age decades `r paste(later_decades, collapse = "-")` minus that for age decades `r paste(earlier_decades, collapse = "-")`. Age decade `r reference_decade` is the model reference and is included in the earlier mean as coefficient 0. Boxes summarise marginal posterior draws of expected cell proportion, and grey points denote model-adjusted sample proportions. Centre lines, boxes and whiskers show the median, interquartile range and values within 1.5 times the interquartile range, respectively. Cell proportions are shown after an arcsine square-root transformation. Cell types are ordered by Bayesian false discovery rate (FDR), shown in each facet strip. Decades ≥9 are pooled for display as `9+`.
+
+# Supplementary Figure S8 — Fig. 2f respiratory trajectories (all cell types)
+
+Main Figure 2f shows significant respiratory cell types (population FDR &lt; 0.05; &gt;3 observed decades; `cytotoxic` excluded), plus the B memory\* exception. This SI figure keeps **every** respiratory cell type with &gt;3 observed decades in 1–10, split by the sign of the age-50 tissue-level composition contrast (including non-significant effects).
+
+```{r}
+#| label: s3-data
+resp_tissue <- "respiratory system"
+resp_test <- INT$tissue_test$stats |>
+  filter(sex == "population", tissue == resp_tissue, L3 != "cytotoxic") |>
+  select(L3, effect, FDR)
+resp_keep <- INT$tissue_pred_draws_sex_na |>
+  filter(tissue_groups == resp_tissue, decade <= 10, L3 != "cytotoxic") |>
+  group_by(L3) |> filter(n_distinct(decade) > 3) |> ungroup()
+resp_df <- resp_keep |>
+  group_by(L3, decade) |>
+  summarise(
+    mean = mean(proportion),
+    lower = quantile(proportion, 0.025),
+    upper = quantile(proportion, 0.975),
+    n_draws = n(),
+    .groups = "drop"
+  ) |>
+  left_join(resp_test, by = "L3") |>
+  mutate(
+    status = if_else(effect > 0, "Increasing", "Decreasing"),
+    cell_short = short_cell(L3)
+  )
+resp_meta <- resp_df |> distinct(L3, status, cell_short, FDR, effect)
+resp_draws <- resp_keep |> left_join(resp_meta, by = "L3")
+
+meta_pos <- resp_meta |> filter(status == "Increasing")
+meta_neg <- resp_meta |> filter(status == "Decreasing")
+stopifnot(nrow(meta_pos) > 0L, nrow(meta_neg) > 0L)
+
+n_resp_pos <- nrow(meta_pos)
+n_resp_neg <- nrow(meta_neg)
+ncol_s3 <- 5L
+```
+
+Grey spaghetti: sex-averaged posterior predictive draws. Coloured line: posterior mean trajectory. Facets ordered by FDR within each panel.
+
+```{r}
+#| label: s3-plots
+#| fig-width: 7.1
+#| fig-height: 6.7
+Plot_S3_A <- plot_resp_trajectory_one(
+  resp_df |> filter(status == "Increasing"),
+  resp_draws |> filter(status == "Increasing"),
+  meta_pos,
+  ncol = ncol_s3
+)
+Plot_S3_B <- plot_resp_trajectory_one(
+  resp_df |> filter(status == "Decreasing"),
+  resp_draws |> filter(status == "Decreasing"),
+  meta_neg,
+  ncol = ncol_s3
+)
+
+rows_resp_pos <- ceiling(n_resp_pos / ncol_s3)
+rows_resp_neg <- ceiling(n_resp_neg / ncol_s3)
+Plot_S3 <- (Plot_S3_A / Plot_S3_B) +
+  plot_layout(heights = c(rows_resp_pos, rows_resp_neg)) +
+  plot_annotation(tag_levels = "A") &
+  tag_theme
+Plot_S3
+```
+
+```{r}
+#| label: s3-pdf
+save_illustrator_pdf(Plot_S3, s3_pdf, width_mm = w_mm, height_mm = h_mm)
+```
+
+PDF written to ``r basename(s3_pdf)`` (`r w_mm` x `r h_mm` mm; Illustrator-friendly via `save_illustrator_pdf()`).
+
+```{r}
+#| label: s3-roster-table
+bind_rows(
+  meta_pos |> mutate(panel = "A (positive / Increasing)"),
+  meta_neg |> mutate(panel = "B (negative / Decreasing)")
+) |>
+  transmute(panel, L3, cell_short, effect, FDR, status) |>
+  arrange(panel, FDR) |>
+  kbl(digits = 3, caption = "Supplementary Figure S8 roster (all respiratory cell types with >3 decades)")
+```
+
+### Caption (for `SUPPLEMENTARY_immune_ageing`)
+
+**Supplementary Figure S8 | Age-decade trajectories for all modelled immune cell types in the respiratory system underlying Figure 2f.** A, Posterior mean proportions for `r n_resp_pos` cell types with a positive tissue-level sccomp composition contrast. B, Distributions for `r n_resp_neg` cell types with a negative contrast. Direction is defined by the posterior mean of the sex-averaged (population) tissue contrast of age decades `r paste(later_decades, collapse = "-")` versus age decades `r paste(earlier_decades, collapse = "-")`. Age decade `r reference_decade` is the model reference and is included in the earlier mean as coefficient 0. Grey lines show individual posterior predictive draws; the coloured line shows the posterior mean. Cell proportions are shown after an arcsine square-root transformation. Cell types are ordered by Bayesian false discovery rate (FDR), shown in each facet strip. Only cell types observed in more than three age decades (1–10) are shown; `cytotoxic` is excluded.
+
+# Methods notes
+
+* Contrast matches revised `Fig2.qmd`: decades `r paste(earlier_decades, collapse = ", ")` versus `r paste(later_decades, collapse = ", ")`, reference decade `r reference_decade` on the earlier side as zero.
+* Panel C / S2 uses the random-effect model; Panel F / S3 uses the interaction model restricted to `respiratory system`.
+* Main-figure FDR shortlists and starred exceptions (CD4 naive\*, B memory\*) are **not** applied here; SI panels are effect-sign partitions of the full modelled roster.
+* ASCII strip labels (`<=.001`, `/`) follow the Illustrator PDF rule (Helvetica / WinAnsi).
+
+## Session info
+
+```{r}
+sessionInfo()
+```
