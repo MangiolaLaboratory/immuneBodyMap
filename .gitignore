@@ -53,7 +53,12 @@ _freeze/
 # External downloads and derived data. Keep the reference CSV under source_tables.
 /vignettes/data/zenodo_release/
 /vignettes/data/processed/
-/vignettes/data/intermediate/
+# Only the plasma niche reference results and their documentation are public.
+/vignettes/data/intermediate/*
+!/vignettes/data/intermediate/README.md
+!/vignettes/data/intermediate/plasma_niche/
+/vignettes/data/intermediate/plasma_niche/*
+!/vignettes/data/intermediate/plasma_niche/published_enrichment.csv.gz
 /vignettes/data/figure_ready/
 /vignettes/data/example/
 /vignettes/data/**/*.parquet

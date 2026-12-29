@@ -15,15 +15,19 @@ change with age across tissues, and how these trajectories differ by sex.
 | [4](vignettes/reports/Fig4.qmd) | Composition and expression trajectories, age-associated genes and blood-trained ageing clocks | [B-lineage enrichment and S18–S20](vignettes/reports/Fig4_supplementary.qmd) |
 | [5](vignettes/reports/Fig5.qmd) | Sex differences in immune ageing | [S21](vignettes/reports/Fig5_supplementary.qmd) |
 
+The [lung age](vignettes/reports/plasma_niche_lung_age.qmd) and
+[large intestine sex](vignettes/reports/plasma_niche_intestine_sex.qmd)
+reports analyse the plasma cell niche. Their [13 input files](vignettes/manifests/plasma_niche_inputs.csv)
+are awaiting a Zenodo deposit.
 The [plasma niche QC report](vignettes/reports/plasma_niche_pseudobulk_qc.qmd)
 prepares pseudobulk profiles for plasma, stromal and epithelial cells in the
 respiratory system and large intestine.
 
 ## Interactive body map
 
-The [Shiny application on the default branch](https://github.com/MangiolaLaboratory/immuneBodyMap/tree/master/app)
+The [Shiny application](app/)
 shows modelled immune cell proportions by tissue, sex, decade of life and ethnicity.
-In a checkout containing `app/`, run `shiny::runApp("app")` from the repository root.
+Run `shiny::runApp("app")` from the repository root.
 The optional [VizModules](https://cran.r-project.org/package=VizModules) tabs
 show composition, variation among samples, ageing trends and a tissue heatmap.
 Use `immune_map_app(extra_tabs = FALSE)` in `app/app.r` to display just the

@@ -14,6 +14,7 @@ Start with the report for the figure of interest. Each report lists the R packag
 | [Figure 4](reports/Fig4.qmd) | Both L3 models, donor metadata, gene-expression fits and predictions, and BootstrapCell assays and metadata |
 | [Figure 4 supplementary](reports/Fig4_supplementary.qmd) | Interaction L3 model, donor metadata, B-lineage gene tests, gene annotations, MSigDB and clock inputs |
 | [Figure 5](reports/Fig5.qmd) and [S21](reports/Fig5_supplementary.qmd) | Both revised L3 models and cellNexus metadata |
+| [Lung age](reports/plasma_niche_lung_age.qmd) and [large intestine sex](reports/plasma_niche_intestine_sex.qmd) | Subtype pseudobulks, cell coordinates and scores, communication inputs and the [reference enrichment table](data/intermediate/README.md) |
 | [Plasma niche QC](reports/plasma_niche_pseudobulk_qc.qmd) | cellNexus metadata and single-cell counts, Seurat and Harmony |
 
 ## Configure the project
@@ -51,7 +52,9 @@ quarto render vignettes/reports/Fig2.qmd
 Quarto writes HTML alongside the source by default. Reports that export figure
 PDFs use `reports/figure_pdf/`. Local results and downloads live under the
 configured data root in `figure_ready/`, `intermediate/`, `processed/` and
-`zenodo_release/`. These directories are excluded from version control.
+`zenodo_release/`. Git ignores local outputs and downloads. The repository
+includes one [reference enrichment table](data/intermediate/README.md) under
+`intermediate/` for the plasma niche figures.
 
 ## Gene models and clock inputs
 
@@ -74,3 +77,29 @@ and generates six compartment-level pseudobulk objects across two tissue groups.
 It writes the integrated Seurat object, pseudobulks and QC summaries under
 `data/processed/plasma_niche/` by default. Use `PLASMA_NICHE_OUTPUT_DIR` to
 choose a different destination. This report covers sample preparation and QC.
+
+## Plasma niche figures
+
+The lung report compares ages 50 and over with ages under 50. The large
+intestine report compares males and females aged 40 to 80. Both use profiles
+for annotated cell subtypes. The six QC pseudobulks cover broader compartments
+and cannot replace these inputs.
+
+The Zenodo deposit is pending. If you have the [13 input files](manifests/plasma_niche_inputs.csv),
+check their MD5 values and place them in `vignettes/data/zenodo_release/plasma_niche/`
+or set `PLASMA_NICHE_DATA` to their directory. From the repository root, run
+
+```bash
+Rscript vignettes/scripts/render_reports.R --mode plasma-niche
+```
+
+This mode runs only the two plasma niche figures. The default `figures` mode
+and its `reduced` alias run the seven Figure 1, 2, 4 and 5 reports.
+Render the QC report separately.
+
+Both reports compute differential expression, enrichment, pathway scores and
+cell communication. For the UMAP panels they read saved coordinates and UCell
+scores. The code that generates them from cell counts is shown with execution
+disabled. See the [enrichment settings](data/intermediate/README.md) for the
+choice between original and recomputed values. PDFs and tables are written
+under `processed/plasma_niche_figures/` in the configured data directory.

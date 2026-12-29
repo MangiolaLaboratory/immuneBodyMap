@@ -1,5 +1,5 @@
 #!/usr/bin/env Rscript
-# Render the seven manuscript figure reports.
+# Render the seven manuscript figure reports or the two plasma niche figures.
 
 args <- commandArgs(trailingOnly = TRUE)
 mode <- if ("--mode" %in% args) {
@@ -32,10 +32,12 @@ reports <- c(
   "Fig5_supplementary.qmd"
 )
 
-if (identical(mode, "reduced")) {
+if (identical(mode, "plasma-niche")) {
+  reports <- c("plasma_niche_lung_age.qmd", "plasma_niche_intestine_sex.qmd")
+} else if (identical(mode, "reduced")) {
   message("The revised reports use the analysis inputs listed in vignettes/README.md.")
 } else if (!identical(mode, "figures")) {
-  stop("Unknown report mode. See vignettes/README.md.", call. = FALSE)
+  stop("Choose --mode figures, reduced or plasma-niche. See vignettes/README.md.", call. = FALSE)
 }
 message("Mode: ", mode)
 message("Repo: ", repo)

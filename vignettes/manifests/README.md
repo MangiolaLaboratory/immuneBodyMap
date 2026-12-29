@@ -33,6 +33,15 @@ Check the MD5 before using a previously downloaded file.
 The [analysis guide](../README.md) describes the prepared inputs still needed
 for Figure 4. Model stores, clock assays and predictions are local analysis products.
 
+## Plasma niche figures
+
+[Input files and MD5 checksums](plasma_niche_inputs.csv) cover seven lung
+files and six large intestine files (180 MB total). The Zenodo deposit is
+pending. Set `PLASMA_NICHE_DATA` to the directory containing those files.
+The [export script](../scripts/export_plasma_niche_inputs.R) prepares them
+from the authors’ source analyses. The [reference enrichment results](../data/intermediate/README.md)
+are included separately in this repository.
+
 ## Machine-readable inventories
 
 - [Dataset manifest](dataset_manifest.csv) lists sources and their roles.

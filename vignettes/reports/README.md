@@ -19,7 +19,16 @@
 | Figure 4C expansion and S18–S20 | [Fig4_supplementary.qmd](Fig4_supplementary.qmd) | B-lineage gene overlap, over-representation analysis and clock performance |
 | S21 | [Fig5_supplementary.qmd](Fig5_supplementary.qmd) | Significant tissue and cell-type trajectories from Figure 5D and 5F |
 
-## Plasma niche preparation
+## Plasma niche figures and QC
+
+| Report | Comparison |
+| --- | --- |
+| [Lung](plasma_niche_lung_age.qmd) | Age 50 and over versus under 50 |
+| [Large intestine](plasma_niche_intestine_sex.qmd) | Males versus females aged 40 to 80 |
+
+The figures require [13 files](../manifests/plasma_niche_inputs.csv) awaiting
+Zenodo deposit. See the [run instructions](../README.md#plasma-niche-figures)
+and [enrichment settings](../data/intermediate/README.md).
 
 [plasma_niche_pseudobulk_qc.qmd](plasma_niche_pseudobulk_qc.qmd) covers
 single-cell integration and pseudobulk quality control for the respiratory

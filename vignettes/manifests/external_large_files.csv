@@ -6,3 +6,4 @@ cellNexus_metadata,,Donor and sample metadata,variable,CLOUD,CELLNEXUS_CACHE_DIR
 cellNexus_single_cells,,Single-cell count matrices,variable,CLOUD,CELLNEXUS_CACHE_DIR,Plasma niche preparation
 NEW_CELL_TYPE_targets,,Per-cell-type brms fits,variable,LOCAL_HPC,NEW_CELL_TYPE_ROOT,See targets_pipeline/README.md
 BootstrapCell,,Lineage-specific expression assays and metadata,variable,LOCAL_REQUIRED,IMMUNE_HEALTHY_BODY_MAP_DATA,Under processed/fig4ef_pseudobulk_bootstrapcell/
+plasma_niche (13 files),,Inputs of the lung and large-intestine plasma niche figures,180 MB,TO_DEPOSIT,PLASMA_NICHE_DATA,"Files, sizes and md5 in plasma_niche_inputs.csv. Unpack to zenodo_release/plasma_niche/. Built by scripts/export_plasma_niche_inputs.R."

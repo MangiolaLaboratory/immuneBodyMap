@@ -11,3 +11,5 @@ scImmuAging_features,public_reference,https://github.com/CiiM-Bioinformatics-gro
 BootstrapCell,derived_local,data/processed/fig4ef_pseudobulk_bootstrapcell/,Fig4E Fig4F and S18-S20,Prepared assays and observation metadata required
 MSigDB,public_reference,msigdbr and org.Hs.eg.db,Fig4C supplementary,2026.1.Hs C2 and C5
 plasma_niche_qc_pseudobulk,derived_local,reports/plasma_niche_pseudobulk_qc.qmd from cellNexus single-cell data,Plasma niche QC,Six compartment-level pseudobulks and an integrated Seurat object
+plasma_niche_inputs,pending_zenodo,DOI to be added after deposit (or PLASMA_NICHE_DATA),plasma_niche_lung_age.qmd / plasma_niche_intestine_sex.qmd,13 files; 180 MB; see plasma_niche_inputs.csv
+plasma_niche_enrichment,repository,data/intermediate/plasma_niche/published_enrichment.csv.gz,Plasma niche lung and large intestine,Original enrichment results used by default for both figures

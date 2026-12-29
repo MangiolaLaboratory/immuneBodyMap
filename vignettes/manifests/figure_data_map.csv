@@ -11,3 +11,5 @@ S18-S20,Clock performance,BootstrapCell assays and metadata plus tissue selectio
 Fig5,A-F,Revised L3 fits and donor metadata,reports/Fig5.qmd,sccomp random and interaction,Sex differences
 S21,A and B,Revised L3 fits and donor metadata,reports/Fig5_supplementary.qmd,sccomp random and interaction,Expansions of Fig5D and Fig5F
 Plasma niche,QC,cellNexus single-cell counts and metadata,reports/plasma_niche_pseudobulk_qc.qmd,Seurat and Harmony,Respiratory system and large intestine
+Plasma niche lung,all,zenodo_release/plasma_niche/lung_*,reports/plasma_niche_lung_age.qmd,edgeR + GSEA + UCell + linear model,Enrichment calls from data/intermediate/plasma_niche/published_enrichment.csv.gz
+Plasma niche large intestine,all,zenodo_release/plasma_niche/intestine_*,reports/plasma_niche_intestine_sex.qmd,edgeR + GSEA + UCell + linear mixed model,Enrichment calls from data/intermediate/plasma_niche/published_enrichment.csv.gz
